@@ -34,6 +34,8 @@ from one new table (`player_advancements`) that stores a flattened copy of
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle
   remembered in `localStorage`. All colours are CSS custom properties in one
   block at the top of `public/css/styles.css` for easy re-theming.
+- **Admin page** (`/admin`, behind a login): run ad-hoc SQL and promote a query
+  into a saved leaderboard that then appears on the public site.
 - **Responsive** layout.
 
 ---
@@ -52,7 +54,7 @@ from one new table (`player_advancements`) that stores a flattened copy of
 cp .env.example .env      # then edit it
 npm install
 
-# If you are pointing at a live database, create the one extra table:
+# If you are pointing at a live database, create the extra tables:
 npm run db:init
 
 npm start                 # http://localhost:3000
@@ -64,7 +66,10 @@ npm start                 # http://localhost:3000
 | --- | --- |
 | `PORT` | HTTP port (default `3000`) |
 | `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | Database connection |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | Credentials for the admin page (M2) |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | Credentials for the admin page |
+| `SESSION_SECRET` | HMAC key for admin session cookies (optional; derived from the admin credentials if unset) |
+| `SESSION_TTL_HOURS` | Admin session lifetime (default `12`) |
+| `COOKIE_SECURE` | Set to `1` when serving over HTTPS |
 | `SITE_TITLE` / `SITE_LOGO_URL` | Branding |
 | `DATA_DIR` | *Dev only.* Folder with sample data for `npm run db:seed` |
 
@@ -98,7 +103,7 @@ npm run db:reset      # drop + recreate schema, then seed
 Existing tables used read-only: `players`, `player_stats`, and the nine
 `player_stats_*` category tables.
 
-New table created by this app:
+New tables created by this app:
 
 ```
 player_advancements(
@@ -106,6 +111,11 @@ player_advancements(
   kind ENUM('achievement','recipe','tutorial'), done,
   criteria, earned_at, updated_at,
   UNIQUE(uuid, advancement_id)
+)
+
+custom_leaderboards(
+  id, slug, title, description, sql_text, columns_json,
+  created_at, updated_at, UNIQUE(slug)
 )
 ```
 
@@ -146,6 +156,43 @@ loader and by the production Python `advancement_sync.py`.
 
 ---
 
+## Admin page
+
+`/admin` is protected by credentials from `.env` (`ADMIN_USER` / `ADMIN_PASSWORD`).
+On success the server sets a signed, HttpOnly session cookie (stateless HMAC; set
+`SESSION_SECRET` explicitly in production).
+
+- **SQL playground** — run a query and see the result as a table. Single
+  statements only. `SELECT` / `WITH` / `SHOW` / `DESCRIBE` / `EXPLAIN` run freely;
+  anything that looks like a write needs the *allow write* box ticked.
+- **Save as leaderboard** — any valid single `SELECT` can be promoted to a
+  leaderboard. The columns are inspected (nullable, numeric, player-ish) and the
+  query is stored in `custom_leaderboards`; it then appears in the public
+  leaderboard list (with a *custom* badge) and supports the same server-side
+  sort/pagination. Results are wrapped as `SELECT * FROM (<your sql>) t`, so a
+  saved query must **not** contain a semicolon or a trailing `ORDER BY` that
+  conflicts with the chosen sort.
+
+### Ingesting advancements
+
+`ingest/advancement_sync.py` flattens `world/advancements/<uuid>.json` into the
+`player_advancements` table. It mirrors the upstream `sync_stats.py`: driven by a
+`config.ini` (copy `ingest/config.ini.example`), reads a local world folder or
+pulls it over SFTP, uses `usercache.json` for names, and creates its table if
+missing. Classification uses the same `config/advancement-classification.json`
+the web app uses, so the two always agree.
+
+```bash
+cp ingest/config.ini.example ingest/config.ini   # then edit
+python3 ingest/advancement_sync.py ingest/config.ini
+python3 ingest/advancement_sync.py ingest/config.ini --dry-run   # count only
+```
+
+Requires `mysql-connector-python` and `paramiko` (the same deps `sync_stats.py`
+already uses).
+
+---
+
 ## Bugs fixed from the original Streamlit version
 
 - Distance totals: the `WHERE` clause was missing the `minecraft:` prefix on all
@@ -165,6 +212,6 @@ loader and by the production Python `advancement_sync.py`.
 
 ## Roadmap
 
-- **M2** — admin page behind a login (ad-hoc SQL playground + "promote query to
-  leaderboard"), and the Python `advancement_sync.py` ingester for the new table.
+- **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
+  query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
 - **M3** — containerisation, a read-only REST API, and multi-tenant/SaaS hooks.

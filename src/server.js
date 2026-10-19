@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { apiRouter } from './routes/api.js';
+import { adminRouter } from './routes/admin.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -27,6 +28,7 @@ app.use(
 app.use('/skins', (_req, res) => res.status(404).end());
 
 // API
+app.use('/api/admin', adminRouter);
 app.use('/api', apiRouter);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 

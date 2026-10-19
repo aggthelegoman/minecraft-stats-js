@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""
+Flatten Minecraft advancement files into the `player_advancements` table.
+
+This is a companion to RooByteNet's `sync_stats.py` and deliberately mirrors its
+structure: it is driven by a `config.ini`, reads a local world folder, can fetch
+the world over SFTP, uses `usercache.json` for player names, and creates/updates
+its table if missing.
+
+Advancements are classified with the same rules the web app uses, loaded from
+`config/advancement-classification.json`:
+
+    force_achievement  ->  tutorial  ->  recipe  ->  achievement
+
+Only `achievement` and `tutorial` rows are stored; recipes are auto-unlocked and
+never displayed, so they are skipped (configurable via `store_recipes`).
+
+Usage:
+    python advancement_sync.py [config.ini]
+    python advancement_sync.py --config config.ini --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import datetime as dt
+import json
+import pathlib
+import re
+import shutil
+import tempfile
+from typing import Callable, Dict, List, Optional, Tuple
+
+import mysql.connector
+import paramiko
+from mysql.connector.connection import MySQLConnection
+
+
+# ---------------------------------------------------------------------------
+# config
+# ---------------------------------------------------------------------------
+
+def load_config(path: pathlib.Path) -> dict:
+    parser = configparser.ConfigParser()
+    if not parser.read(path):
+        raise FileNotFoundError(f"Config file not found: {path}")
+
+    try:
+        world_path = pathlib.Path(parser["paths"]["world_path"]).expanduser()
+        temp_dir = parser["paths"].get("temp_dir", "").strip()
+        temp_dir_path = pathlib.Path(temp_dir).expanduser() if temp_dir else None
+        mysql_section = parser["mysql"]
+    except KeyError as exc:
+        raise KeyError(f"Missing config key: {exc}") from exc
+
+    world_path = pathlib.Path(parser["paths"]["world_path"]).expanduser()
+    classification_path = parser.get(
+        "classification", "config_path", fallback="config/advancement-classification.json"
+    )
+
+    return {
+        "world_path": world_path,
+        "advancements_dir": world_path / "advancements",
+        "usercache_path": world_path.parent / "usercache.json",
+        "temp_dir": temp_dir_path,
+        "classification_path": pathlib.Path(classification_path).expanduser(),
+        "store_recipes": parser.getboolean("classification", "store_recipes", fallback=False),
+        "mysql": {
+            "host": mysql_section.get("host", "localhost"),
+            "port": mysql_section.getint("port", 3306),
+            "user": mysql_section.get("user"),
+            "password": mysql_section.get("password"),
+            "database": mysql_section.get("database"),
+            "advancements_table": mysql_section.get("advancements_table", "player_advancements"),
+        },
+        "sftp": {
+            "enabled": parser.getboolean("sftp", "enabled", fallback=False),
+            "host": parser.get("sftp", "host", fallback=""),
+            "port": parser.getint("sftp", "port", fallback=22),
+            "user": parser.get("sftp", "user", fallback=""),
+            "password": parser.get("sftp", "password", fallback=""),
+            "remote_root_path": parser.get("sftp", "remote_root_path", fallback=""),
+            "world_name": parser.get("sftp", "world_name", fallback=""),
+            "remote_world_path": parser.get("sftp", "remote_world_path", fallback=""),
+        },
+    }
+
+
+def log(msg: str) -> None:
+    print(f"[advancements] {msg}")
+
+
+def load_usercache(path: pathlib.Path) -> Dict[str, str]:
+    """Load usercache.json and return UUID -> name mapping."""
+    if not path.exists():
+        log(f"Usercache not found at {path}; names will not be populated")
+        return {}
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            entries = json.load(f)
+        uuid_to_name = {
+            entry["uuid"]: entry["name"]
+            for entry in entries
+            if isinstance(entry, dict) and "uuid" in entry and "name" in entry
+        }
+        log(f"Loaded {len(uuid_to_name)} player names from usercache")
+        return uuid_to_name
+    except (json.JSONDecodeError, OSError) as e:
+        log(f"Failed to load usercache: {e}")
+        return {}
+
+
+# ---------------------------------------------------------------------------
+# classification (mirrors config/advancement-classification.json + the web app)
+# ---------------------------------------------------------------------------
+
+def _glob_to_regex(glob: str) -> "re.Pattern[str]":
+    parts = str(glob).split("*")
+    return re.compile("^" + ".*".join(re.escape(p) for p in parts) + "$")
+
+
+class Classifier:
+    def __init__(self, config_path: pathlib.Path):
+        with config_path.open("r", encoding="utf-8") as f:
+            raw = json.load(f)
+
+        def pick(section: dict) -> dict:
+            section = section or {}
+            return {
+                "namespaces": list(section.get("namespaces") or []),
+                "ids": list(section.get("ids") or []),
+                "patterns": [_glob_to_regex(p) for p in (section.get("id_patterns") or [])],
+            }
+
+        self.tutorial = pick(raw.get("tutorial"))
+        self.recipe = pick(raw.get("recipe"))
+        self.force_achievement = pick(raw.get("force_achievement"))
+        self.auto_criteria = set((raw.get("tutorial") or {}).get("auto_criteria") or ["tick"])
+
+    @staticmethod
+    def _matches(spec: dict, advancement_id: str, namespace: str) -> bool:
+        return (
+            advancement_id in spec["ids"]
+            or namespace in spec["namespaces"]
+            or any(rx.match(advancement_id) for rx in spec["patterns"])
+        )
+
+    def classify(self, advancement_id: str, criteria_names: List[str]) -> str:
+        namespace = advancement_id.split(":", 1)[0] if ":" in advancement_id else ""
+
+        if self._matches(self.force_achievement, advancement_id, namespace):
+            return "achievement"
+        if self._matches(self.tutorial, advancement_id, namespace):
+            return "tutorial"
+        if criteria_names and all(name in self.auto_criteria for name in criteria_names):
+            return "tutorial"
+        if self._matches(self.recipe, advancement_id, namespace):
+            return "recipe"
+        return "achievement"
+
+
+def mc_timestamp_to_utc(value: str) -> Optional[str]:
+    """\"2025-04-29 12:36:22 -0600\" -> UTC \"YYYY-MM-DD HH:MM:SS\"."""
+    if not isinstance(value, str):
+        return None
+    m = re.match(
+        r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*([+-]\d{4})?$", value
+    )
+    if not m:
+        return None
+    year, month, day, hour, minute, second, offset = m.groups()
+    stamp = dt.datetime(
+        int(year), int(month), int(day), int(hour), int(minute), int(second),
+        tzinfo=dt.timezone.utc,
+    )
+    if offset:
+        sign = -1 if offset[0] == "-" else 1
+        offset_minutes = sign * (int(offset[1:3]) * 60 + int(offset[3:5]))
+        stamp -= dt.timedelta(minutes=offset_minutes)
+    return stamp.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_advancements(path: pathlib.Path, classifier: Classifier) -> List[Tuple]:
+    """Return rows: (advancement_id, namespace, kind, done, criteria, earned_at)."""
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return []
+
+    rows = []
+    for advancement_id, value in data.items():
+        # Skip non-advancement top-level keys such as "DataVersion" (a number).
+        if not isinstance(value, dict) or "done" not in value:
+            continue
+
+        criteria = value.get("criteria") if isinstance(value.get("criteria"), dict) else {}
+        criteria_names = list(criteria.keys())
+        done = value.get("done") is True
+
+        earned_at = None
+        if done:
+            stamps = [mc_timestamp_to_utc(v) for v in criteria.values()]
+            stamps = [s for s in stamps if s]
+            earned_at = max(stamps) if stamps else None
+
+        kind = classifier.classify(advancement_id, criteria_names)
+        namespace = advancement_id.split(":", 1)[0] if ":" in advancement_id else "unknown"
+        rows.append(
+            (advancement_id, namespace, kind, 1 if done else 0, ",".join(criteria_names)[:255], earned_at)
+        )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# schema helpers
+# ---------------------------------------------------------------------------
+
+def ensure_players_table(conn: MySQLConnection, schema: str) -> None:
+    create_sql = """
+    CREATE TABLE IF NOT EXISTS `players` (
+        uuid CHAR(36) PRIMARY KEY,
+        name VARCHAR(32),
+        first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_name (name)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    """
+    with conn.cursor() as cur:
+        cur.execute(create_sql)
+    conn.commit()
+
+
+def ensure_advancements_table(conn: MySQLConnection, table: str) -> None:
+    create_sql = f"""
+    CREATE TABLE IF NOT EXISTS `{table}` (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        uuid CHAR(36) NOT NULL,
+        advancement_id VARCHAR(255) NOT NULL,
+        namespace VARCHAR(64) NOT NULL,
+        kind ENUM('achievement','recipe','tutorial') NOT NULL DEFAULT 'achievement',
+        done TINYINT(1) NOT NULL DEFAULT 0,
+        criteria VARCHAR(255) NULL,
+        earned_at DATETIME NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uk_adv_uuid_id (uuid, advancement_id),
+        INDEX idx_adv_id (advancement_id),
+        INDEX idx_adv_namespace (namespace),
+        INDEX idx_adv_kind (kind),
+        CONSTRAINT fk_{table}_player FOREIGN KEY (uuid)
+            REFERENCES players(uuid)
+            ON DELETE CASCADE
+            ON UPDATE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    """
+    with conn.cursor() as cur:
+        cur.execute(create_sql)
+    conn.commit()
+
+
+def upsert_player(conn: MySQLConnection, uuid: str, name: Optional[str]) -> None:
+    sql = """
+    INSERT INTO `players` (uuid, name, first_seen, last_seen)
+    VALUES (%s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    ON DUPLICATE KEY UPDATE
+        name = COALESCE(VALUES(name), name),
+        last_seen = CURRENT_TIMESTAMP;
+    """
+    with conn.cursor() as cur:
+        cur.execute(sql, (uuid, name))
+
+
+def replace_advancements(
+    conn: MySQLConnection,
+    table: str,
+    uuid: str,
+    rows: List[Tuple],
+    store_recipes: bool,
+    dry_run: bool,
+) -> int:
+    if not store_recipes:
+        rows = [r for r in rows if r[2] != "recipe"]
+
+    if dry_run:
+        return len(rows)
+
+    # The JSON file is a full snapshot, so replace this player's rows wholesale.
+    with conn.cursor() as cur:
+        cur.execute(f"DELETE FROM `{table}` WHERE uuid = %s", (uuid,))
+        if rows:
+            insert_sql = f"""
+            INSERT INTO `{table}`
+                (uuid, advancement_id, namespace, kind, done, criteria, earned_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                namespace = VALUES(namespace),
+                kind = VALUES(kind),
+                done = VALUES(done),
+                criteria = VALUES(criteria),
+                earned_at = VALUES(earned_at),
+                updated_at = CURRENT_TIMESTAMP;
+            """
+            cur.executemany(insert_sql, [(uuid, *row) for row in rows])
+    return len(rows)
+
+
+# ---------------------------------------------------------------------------
+# SFTP (same shape as sync_stats.py)
+# ---------------------------------------------------------------------------
+
+def maybe_fetch_world_via_sftp(
+    sftp_cfg: dict, temp_dir: Optional[pathlib.Path]
+) -> Tuple[Optional[pathlib.Path], Optional[Callable[[], None]]]:
+    if not sftp_cfg.get("enabled"):
+        return None, None
+    host = sftp_cfg.get("host")
+    remote_world = sftp_cfg.get("remote_world_path")
+    remote_root = sftp_cfg.get("remote_root_path", "")
+    world_name = sftp_cfg.get("world_name", "")
+
+    if world_name and remote_root:
+        remote_world = f"{remote_root.rstrip('/')}/{world_name.strip('/')}"
+
+    if not host or not remote_world:
+        return None, None
+
+    port = sftp_cfg.get("port", 22)
+    user = sftp_cfg.get("user")
+    password = sftp_cfg.get("password")
+
+    temp_root = pathlib.Path(
+        tempfile.mkdtemp(prefix="mcadv_sftp_", dir=str(temp_dir) if temp_dir else None)
+    )
+    local_world = temp_root / "world"
+    local_world.mkdir(parents=True, exist_ok=True)
+
+    log(f"SFTP fetch enabled; connecting to {host}:{port}")
+    transport = paramiko.Transport((host, port))
+    try:
+        transport.connect(username=user, password=password)
+        sftp = paramiko.SFTPClient.from_transport(transport)
+        try:
+            if remote_root:
+                try:
+                    sftp.get(f"{remote_root.rstrip('/')}/usercache.json", str(temp_root / "usercache.json"))
+                    log("Downloaded usercache.json")
+                except IOError:
+                    log("usercache.json not found on remote")
+
+            remote_dir = f"{remote_world.rstrip('/')}/advancements"
+            local_dir = local_world / "advancements"
+            local_dir.mkdir(parents=True, exist_ok=True)
+
+            entries = sftp.listdir(remote_dir)
+            log(f"Found {len(entries)} advancement files on remote; downloading")
+            for entry in entries:
+                if entry.endswith(".json"):
+                    sftp.get(f"{remote_dir}/{entry}", str(local_dir / entry))
+        finally:
+            sftp.close()
+    except Exception:
+        shutil.rmtree(temp_root, ignore_errors=True)
+        raise
+    finally:
+        transport.close()
+
+    return local_world, lambda: shutil.rmtree(temp_root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# main sync
+# ---------------------------------------------------------------------------
+
+def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
+    cfg = load_config(config_path)
+    mysql_cfg = cfg["mysql"]
+    sftp_cfg = cfg.get("sftp", {})
+    temp_dir = cfg.get("temp_dir")
+
+    log("Starting advancement sync")
+    classifier = Classifier(cfg["classification_path"])
+
+    advancements_dir = cfg["advancements_dir"]
+    usercache_path = cfg["usercache_path"]
+    cleanup_fn: Optional[Callable[[], None]] = None
+
+    try:
+        if temp_dir:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        fetched_world, cleanup = maybe_fetch_world_via_sftp(sftp_cfg, temp_dir)
+        if fetched_world:
+            advancements_dir = fetched_world / "advancements"
+            usercache_path = fetched_world.parent / "usercache.json"
+            cleanup_fn = cleanup
+            log(f"Using downloaded world at {advancements_dir}")
+        else:
+            log(f"Using local world path {advancements_dir}")
+    except Exception:
+        if cleanup_fn:
+            cleanup_fn()
+        raise
+
+    if not advancements_dir.exists():
+        raise FileNotFoundError(f"Advancements directory not found: {advancements_dir}")
+
+    uuid_to_name = load_usercache(usercache_path)
+
+    log("Connecting to MySQL")
+    conn = mysql.connector.connect(
+        host=mysql_cfg["host"],
+        port=mysql_cfg["port"],
+        user=mysql_cfg["user"],
+        password=mysql_cfg["password"],
+        database=mysql_cfg["database"],
+        autocommit=False,
+    )
+
+    table = mysql_cfg["advancements_table"]
+    kind_counts = {"achievement": 0, "tutorial": 0, "recipe": 0}
+
+    try:
+        ensure_players_table(conn, mysql_cfg["database"])
+        ensure_advancements_table(conn, table)
+
+        processed = 0
+        stored = 0
+        for adv_file in sorted(advancements_dir.glob("*.json")):
+            uuid = adv_file.stem
+            rows = parse_advancements(adv_file, classifier)
+            if not rows:
+                continue
+            for row in rows:
+                kind_counts[row[2]] = kind_counts.get(row[2], 0) + 1
+
+            upsert_player(conn, uuid, uuid_to_name.get(uuid))
+            stored += replace_advancements(conn, table, uuid, rows, cfg["store_recipes"], dry_run)
+
+            processed += 1
+            if processed % 50 == 0:
+                log(f"Processed {processed} advancement files...")
+
+        if dry_run:
+            conn.rollback()
+        else:
+            conn.commit()
+        log(f"Sync complete. Players processed: {processed}, rows stored: {stored}")
+        log(f"Classified: {kind_counts}")
+    finally:
+        conn.close()
+        if cleanup_fn:
+            cleanup_fn()
+            log("Cleaned up temporary download")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync Minecraft advancements into MySQL.")
+    parser.add_argument("config", nargs="?", default="config.ini", help="Path to config.ini")
+    parser.add_argument("--config", dest="config_opt", help="Path to config.ini (alternative)")
+    parser.add_argument("--dry-run", action="store_true", help="Parse and classify without writing")
+    args = parser.parse_args()
+
+    sync(pathlib.Path(args.config_opt or args.config), dry_run=args.dry_run)
+    print("Advancement sync complete.")
+
+
+if __name__ == "__main__":
+    main()

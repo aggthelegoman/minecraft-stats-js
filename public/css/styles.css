@@ -322,3 +322,47 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
   .search input { width: 100%; }
   .app { padding: 16px 12px 40px; }
 }
+
+/* ==========================================================================
+   Admin (SQL playground)
+   ========================================================================== */
+.btn {
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.btn:hover { background: var(--bg-subtle); }
+.btn.primary { background: var(--accent); border-color: var(--accent-strong); color: #fff; }
+.btn.primary:hover { background: var(--accent-strong); }
+.btn.danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+.btn.danger:hover { background: rgba(192, 57, 43, 0.1); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+
+.sql-editor {
+  width: 100%;
+  min-height: 180px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 2;
+}
+.sql-editor:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.admin-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.admin-actions .inline { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 0.88rem; }
+.admin-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.admin-grid .field input { min-width: 0; width: 100%; }
+.admin-results { margin-top: 0; }
+.admin-results .card-body { padding: 14px 16px; }
+.leaderboard-card .admin-actions { margin-top: 10px; }

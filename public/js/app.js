@@ -164,7 +164,7 @@ async function renderLeaderboardIndex(app) {
     h('div', { class: 'leaderboard-list' },
       state.leaderboards.map((lb) =>
         h('a', { class: 'leaderboard-card', href: `#/leaderboards/${lb.id}` },
-          h('h3', {}, lb.title),
+          h('h3', {}, lb.title, lb.custom ? h('span', { class: 'badge' }, 'custom') : null),
           h('p', {}, lb.description || '')
         )
       )
@@ -276,7 +276,7 @@ async function renderLeaderboard(app, id, query) {
 
   app.replaceChildren(
     h('div', { class: 'breadcrumb' }, h('a', { href: '#/' }, '‹ All leaderboards')),
-    h('div', { class: 'page-head' }, h('h1', {}, lb.title), h('p', {}, lb.description || '')),
+    h('div', { class: 'page-head' }, h('h1', {}, lb.title, lb.custom ? h('span', { class: 'badge' }, 'custom') : null), h('p', {}, lb.description || '')),
     toolbar,
     h('div', { class: 'card' },
       h('div', { class: 'table-wrap' }, buildLeaderboardTable(data)),

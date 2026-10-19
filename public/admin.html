@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Admin · Minecraft Server Stats</title>
+  <link rel="icon" href="/assets/playerhead.svg" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/">
+      <img class="brand-logo" src="/assets/playerhead.svg" alt="" />
+      <span class="brand-title">Stats Admin</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Leaderboards</a>
+      <a href="/#/features">Datapack Features</a>
+    </nav>
+    <div class="search" style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+      <span id="admin-user" class="muted"></span>
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle light / dark">◐</button>
+      <button class="theme-toggle" id="logout-btn" type="button" hidden>Log out</button>
+    </div>
+  </header>
+
+  <main id="app" class="app">
+    <p class="loading">Loading…</p>
+  </main>
+
+  <footer class="site-footer"><span>SQL playground — admin only</span></footer>
+
+  <script src="/js/admin.js"></script>
+</body>
+</html>

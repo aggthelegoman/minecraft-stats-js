@@ -1,0 +1,35 @@
+# Config for advancement_sync.py — mirrors the layout of sync_stats.py's config.ini.
+# Copy to config.ini and fill in.
+
+[paths]
+# The world folder itself (the one that contains `stats/` and `advancements/`).
+world_path = /path/to/server/world
+# Optional scratch directory for SFTP downloads.
+temp_dir =
+
+[mysql]
+host = localhost
+port = 3306
+user = minecraft_user
+password = change_me
+database = minecraft_stats
+advancements_table = player_advancements
+
+[sftp]
+# Set enabled = true to pull world/advancements + usercache.json over SFTP.
+enabled = false
+host =
+port = 22
+user =
+password =
+# Either give the absolute remote world path...
+remote_world_path =
+# ...or a root + world name (root/usercache.json and root/<world_name>/advancements).
+remote_root_path =
+world_name =
+
+[classification]
+# Rules for deciding achievement vs recipe vs datapack feature.
+config_path = config/advancement-classification.json
+# Recipes are auto-unlocked and never displayed, so they are skipped by default.
+store_recipes = false

@@ -2,11 +2,24 @@ import express from 'express';
 import { pool } from '../db.js';
 import { config } from '../config.js';
 import { leaderboards, getLeaderboard, leaderboardMeta } from '../leaderboards.js';
+import {
+  listCustomLeaderboards,
+  getCustomLeaderboard,
+  toDefinition,
+} from '../customLeaderboards.js';
 import { STAT_CATEGORIES, STAT_CATEGORY_SET, tableForCategory } from '../categories.js';
 
 export const apiRouter = express.Router();
 
 const MAX_PAGE_SIZE = 200;
+
+/** Resolve a leaderboard id to either a built-in or a saved custom definition. */
+async function resolveLeaderboard(id) {
+  const builtin = getLeaderboard(id);
+  if (builtin) return builtin;
+  const row = await getCustomLeaderboard(id);
+  return row ? toDefinition(row) : null;
+}
 
 // ---------------------------------------------------------------------------
 // meta
@@ -29,13 +42,27 @@ apiRouter.get('/meta', async (_req, res, next) => {
 // leaderboards
 // ---------------------------------------------------------------------------
 
-apiRouter.get('/leaderboards', (_req, res) => {
-  res.json(leaderboards.map(leaderboardMeta));
+apiRouter.get('/leaderboards', async (_req, res, next) => {
+  try {
+    const custom = await listCustomLeaderboards();
+    res.json([
+      ...leaderboards.map(leaderboardMeta),
+      ...custom.map((row) => ({
+        id: row.slug,
+        title: row.title,
+        description: row.description || 'Custom leaderboard',
+        options: [],
+        custom: true,
+      })),
+    ]);
+  } catch (err) {
+    next(err);
+  }
 });
 
 apiRouter.get('/leaderboards/:id', async (req, res, next) => {
   try {
-    const lb = getLeaderboard(req.params.id);
+    const lb = await resolveLeaderboard(req.params.id);
     if (!lb) return res.status(404).json({ error: 'Unknown leaderboard' });
 
     // Collect + validate options.

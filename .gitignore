@@ -4,6 +4,7 @@ node_modules/
 # Local environment / secrets
 .env
 .env.local
+ingest/config.ini
 
 # Dev database (only used when running a local MariaDB for development)
 .devdb/
@@ -20,3 +21,7 @@ player_skins/
 *.log
 npm-debug.log*
 .DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc

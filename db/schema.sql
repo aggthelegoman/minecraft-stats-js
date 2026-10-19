@@ -156,3 +156,19 @@ CREATE TABLE IF NOT EXISTS player_advancements (
   KEY idx_adv_kind (kind),
   CONSTRAINT fk_adv_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Leaderboards saved from the admin SQL playground. Each row is a single SELECT
+-- that the public leaderboard API wraps in a derived table for sort/pagination.
+CREATE TABLE IF NOT EXISTS custom_leaderboards (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  slug         VARCHAR(64)     NOT NULL,
+  title        VARCHAR(160)    NOT NULL,
+  description  VARCHAR(500)    NULL,
+  sql_text     TEXT            NOT NULL,
+  columns_json TEXT            NOT NULL,
+  created_at   DATETIME        NOT NULL,
+  updated_at   DATETIME        NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_custom_slug (slug)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
