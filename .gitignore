@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Local environment / secrets
+.env
+.env.local
+
+# Dev database (only used when running a local MariaDB for development)
+.devdb/
+
+# Local sample / seed input data (server JSON dumps, DB CSV dumps)
+data/
+incoming/
+sample-data/
+
+# Player skin/head images pulled locally (generated content)
+player_skins/
+
+# Logs and OS cruft
+*.log
+npm-debug.log*
+.DS_Store

@@ -1,0 +1,41 @@
+import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const ROOT = path.resolve(here, '..');
+
+export const config = {
+  port: parseInt(process.env.PORT || '3000', 10),
+
+  db: {
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: parseInt(process.env.DB_PORT || '3306', 10),
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME || 'minecraft_stats',
+  },
+
+  admin: {
+    user: process.env.ADMIN_USER || 'admin',
+    password: process.env.ADMIN_PASSWORD || 'admin',
+  },
+
+  branding: {
+    title: process.env.SITE_TITLE || 'Minecraft Server Stats',
+    logoUrl: process.env.SITE_LOGO_URL || '',
+  },
+
+  // For local seeding only.
+  dataDir: process.env.DATA_DIR || '',
+
+  paths: {
+    root: ROOT,
+    public: path.join(ROOT, 'public'),
+    schema: path.join(ROOT, 'db', 'schema.sql'),
+    classification: path.join(ROOT, 'config', 'advancement-classification.json'),
+    playerSkins: process.env.PLAYER_SKINS_DIR
+      ? path.resolve(process.env.PLAYER_SKINS_DIR)
+      : path.join(ROOT, 'player_skins'),
+  },
+};

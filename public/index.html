@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Minecraft Server Stats</title>
+  <link rel="icon" href="/assets/playerhead.svg" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="#/">
+      <img class="brand-logo" src="/assets/playerhead.svg" alt="" />
+      <span class="brand-title" id="brand-title">Minecraft Server Stats</span>
+    </a>
+
+    <nav class="nav" id="nav">
+      <a href="#/" data-nav="leaderboards">Leaderboards</a>
+      <a href="#/features" data-nav="features">Datapack Features</a>
+      <a href="#/players" data-nav="players">Players</a>
+    </nav>
+
+    <form class="search" id="search-form" role="search">
+      <input id="search-input" type="search" placeholder="Search players…" autocomplete="off" />
+    </form>
+
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle light / dark">◐</button>
+  </header>
+
+  <main id="app" class="app">
+    <p class="loading">Loading…</p>
+  </main>
+
+  <footer class="site-footer">
+    <span id="footer-note"></span>
+  </footer>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

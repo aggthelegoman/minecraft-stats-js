@@ -1,0 +1,23 @@
+{
+  "$comment": "Classification rules for player advancements. Used by the ingest parser (and the dev seed loader) to decide whether each advancement is a real achievement, an auto-unlocked recipe, or a datapack tutorial/toggle ('Datapack Feature'). Rules are evaluated in order: force_achievement -> tutorial -> recipe -> default (achievement). Edit this file to reclassify entries; no code changes needed.",
+
+  "recipe": {
+    "$comment": "Auto-unlocked crafting recipes. These are advancements too, but they are trivial (granted the moment a recipe becomes available) so they are excluded from achievement counts.",
+    "id_patterns": ["*:recipes/**", "*:recipe/**"]
+  },
+
+  "tutorial": {
+    "$comment": "Entries that go to the separate 'Datapack Features' menu instead of counting as achievements.",
+    "auto_criteria": ["tick"],
+    "namespaces": ["vanillatweaks", "armor_statues"],
+    "id_patterns": ["**/technical/**"],
+    "ids": []
+  },
+
+  "force_achievement": {
+    "$comment": "Safety net: if the automatic rules over-classify something as a tutorial or recipe, list it here to force it back to a real achievement.",
+    "namespaces": [],
+    "id_patterns": [],
+    "ids": []
+  }
+}

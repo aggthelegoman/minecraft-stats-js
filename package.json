@@ -1,0 +1,25 @@
+{
+  "name": "minecraft-stats-js",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JavaScript/Express web frontend for Minecraft server statistics (reads an existing MariaDB stats database).",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:init": "node scripts/init-db.js",
+    "db:seed": "node scripts/seed.js",
+    "db:reset": "node scripts/init-db.js --drop && node scripts/seed.js",
+    "fetch-heads": "node scripts/fetch-heads.js",
+    "dev:server": "bash scripts/dev-server.sh"
+  },
+  "dependencies": {
+    "csv-parse": "^5.6.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mysql2": "^3.14.0"
+  }
+}

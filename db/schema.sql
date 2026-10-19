@@ -1,0 +1,158 @@
+-- Schema for the Minecraft stats web app.
+-- Matches the existing tables produced by the RooByteNet "Minecraft-Statistics-to-MySQL"
+-- ingestion, plus one new table (player_advancements) for this web app.
+--
+-- Safe to run repeatedly (IF NOT EXISTS). Use `npm run db:reset` to drop and rebuild.
+
+CREATE TABLE IF NOT EXISTS players (
+  uuid        CHAR(36)    NOT NULL,
+  name        VARCHAR(32) NOT NULL,
+  first_seen  DATETIME    NULL,
+  last_seen   DATETIME    NULL,
+  PRIMARY KEY (uuid),
+  KEY idx_players_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Raw per-player stats JSON (kept as-is from the server's stats/<uuid>.json).
+CREATE TABLE IF NOT EXISTS player_stats (
+  uuid        CHAR(36) NOT NULL,
+  stats_json  LONGTEXT NOT NULL,
+  updated_at  DATETIME NULL,
+  PRIMARY KEY (uuid),
+  CONSTRAINT fk_player_stats_player FOREIGN KEY (uuid)
+    REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Per-category flattened stats. One table per Minecraft stats category.
+-- stat_key is namespaced ("minecraft:cobblestone", "modid:some_item"), so modded content
+-- flows through unchanged.
+CREATE TABLE IF NOT EXISTS player_stats_used (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_used_uuid_key (uuid, stat_key),
+  KEY idx_used_key (stat_key),
+  CONSTRAINT fk_used_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_mined (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mined_uuid_key (uuid, stat_key),
+  KEY idx_mined_key (stat_key),
+  CONSTRAINT fk_mined_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_broken (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_broken_uuid_key (uuid, stat_key),
+  KEY idx_broken_key (stat_key),
+  CONSTRAINT fk_broken_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_custom (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_custom_uuid_key (uuid, stat_key),
+  KEY idx_custom_key (stat_key),
+  CONSTRAINT fk_custom_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_killed (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_killed_uuid_key (uuid, stat_key),
+  KEY idx_killed_key (stat_key),
+  CONSTRAINT fk_killed_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_crafted (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_crafted_uuid_key (uuid, stat_key),
+  KEY idx_crafted_key (stat_key),
+  CONSTRAINT fk_crafted_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_dropped (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_dropped_uuid_key (uuid, stat_key),
+  KEY idx_dropped_key (stat_key),
+  CONSTRAINT fk_dropped_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_killed_by (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_killed_by_uuid_key (uuid, stat_key),
+  KEY idx_killed_by_key (stat_key),
+  CONSTRAINT fk_killed_by_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS player_stats_picked_up (
+  id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid        CHAR(36)        NOT NULL,
+  stat_key    VARCHAR(160)    NOT NULL,
+  stat_value  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  updated_at  DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_picked_up_uuid_key (uuid, stat_key),
+  KEY idx_picked_up_key (stat_key),
+  CONSTRAINT fk_picked_up_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Advancements, flattened from world/advancements/<uuid>.json.
+-- `kind` is decided at ingest time from config/advancement-classification.json:
+--   achievement : a real, earned achievement (counts toward achievement leaderboards)
+--   recipe      : an auto-unlocked crafting recipe (excluded from counts)
+--   tutorial    : a datapack toggle / tutorial entry (shown in the "Datapack Features" menu)
+CREATE TABLE IF NOT EXISTS player_advancements (
+  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid            CHAR(36)        NOT NULL,
+  advancement_id  VARCHAR(255)    NOT NULL,
+  namespace       VARCHAR(64)     NOT NULL,
+  kind            ENUM('achievement','recipe','tutorial') NOT NULL DEFAULT 'achievement',
+  done            TINYINT(1)      NOT NULL DEFAULT 0,
+  criteria        VARCHAR(255)    NULL,
+  earned_at       DATETIME        NULL,
+  updated_at      DATETIME        NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_adv_uuid_id (uuid, advancement_id),
+  KEY idx_adv_id (advancement_id),
+  KEY idx_adv_namespace (namespace),
+  KEY idx_adv_kind (kind),
+  CONSTRAINT fk_adv_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
