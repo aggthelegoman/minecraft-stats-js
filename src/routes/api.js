@@ -320,3 +320,139 @@ apiRouter.get('/features', async (_req, res, next) => {
     next(err);
   }
 });
+
+// ---------------------------------------------------------------------------
+// advancements (server-wide)
+// ---------------------------------------------------------------------------
+
+// Sorting is restricted to these keys; the column cannot come from user input.
+const ADVANCEMENT_SORTS = {
+  advancement: 'advancement_id',
+  players: 'players',
+  namespace: 'namespace',
+};
+
+apiRouter.get('/advancements', async (req, res, next) => {
+  try {
+    // Filter: which kinds to include (achievement / tutorial / recipe). Defaults
+    // to real achievements + datapack features.
+    const requestedKinds = String(req.query.kind || 'achievement,tutorial')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s === 'achievement' || s === 'tutorial' || s === 'recipe');
+    const kinds = requestedKinds.length ? requestedKinds : ['achievement', 'tutorial'];
+
+    // Filter: restrict to specific namespaces (repeatable / comma-separated).
+    const namespaces = String(req.query.namespace || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 100);
+
+    const q = String(req.query.q || '').trim();
+    const sortKey = ADVANCEMENT_SORTS[req.query.sort] ? req.query.sort : 'players';
+    const sortColumn = ADVANCEMENT_SORTS[sortKey];
+    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
+    const offset = (page - 1) * pageSize;
+
+    let total = 0;
+    let rows = [];
+    let availableNamespaces = [];
+    try {
+      const where = [`kind IN (${kinds.map(() => '?').join(', ')})`, 'done = 1'];
+      const params = [...kinds];
+      if (namespaces.length) {
+        where.push(`namespace IN (${namespaces.map(() => '?').join(', ')})`);
+        params.push(...namespaces);
+      }
+      if (q) {
+        where.push('advancement_id LIKE ?');
+        params.push(`%${q}%`);
+      }
+      const whereSql = where.join(' AND ');
+
+      const [[countRow]] = await pool.query(
+        `SELECT COUNT(DISTINCT advancement_id) AS total
+         FROM player_advancements WHERE ${whereSql}`,
+        params
+      );
+      total = countRow.total;
+
+      [rows] = await pool.query(
+        `SELECT advancement_id, namespace, kind,
+                COUNT(DISTINCT uuid) AS players,
+                MAX(earned_at) AS last_earned
+         FROM player_advancements
+         WHERE ${whereSql}
+         GROUP BY advancement_id, namespace, kind
+         ORDER BY ${sortColumn} ${dir}, advancement_id ASC
+         LIMIT ? OFFSET ?`,
+        [...params, pageSize, offset]
+      );
+
+      // Namespaces that actually have data, for the filter UI. One row per
+      // namespace, with the kinds it contains so the UI can show a breakdown.
+      [availableNamespaces] = await pool.query(
+        `SELECT namespace,
+                COUNT(DISTINCT advancement_id) AS entries,
+                GROUP_CONCAT(DISTINCT kind ORDER BY kind) AS kinds
+         FROM player_advancements
+         WHERE done = 1
+         GROUP BY namespace
+         ORDER BY entries DESC`
+      );
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+
+    res.json({
+      rows,
+      namespaces: availableNamespaces,
+      kind: kinds,
+      namespace: namespaces,
+      q,
+      sort: sortKey,
+      dir: dir.toLowerCase(),
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// The players who have earned a specific advancement.
+apiRouter.get('/advancements/:id/players', async (req, res, next) => {
+  try {
+    const advancementId = String(req.params.id || '');
+    let rows = [];
+    try {
+      [rows] = await pool.query(
+        `SELECT p.name AS name, pa.uuid, pa.earned_at
+         FROM player_advancements pa
+         LEFT JOIN players p ON p.uuid = pa.uuid
+         WHERE pa.advancement_id = ? AND pa.done = 1
+         ORDER BY pa.earned_at IS NULL, pa.earned_at ASC, p.name ASC`,
+        [advancementId]
+      );
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+    res.json({
+      advancement_id: advancementId,
+      count: rows.length,
+      players: rows.map((r) => ({
+        uuid: r.uuid,
+        // Fall back to the UUID when no name is known (e.g. not in usercache).
+        name: r.name || r.uuid,
+        earned_at: r.earned_at,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});

@@ -26,6 +26,10 @@ from one new table (`player_advancements`) that stores a flattened copy of
   - Kill / Death Ratio (PvP + overall, in one table)
   - Achievements earned (per player)
   - Achievements by popularity (click a header to flip rarest / most common)
+- **Advancements**: every advancement earned by at least one player, with the
+  number of players who have it. Filter by type (achievements / datapack
+  features / recipes) and by source namespace, search by id, sort and paginate.
+  Clicking a row opens a list of the players who earned it, with dates.
 - **Player pages**: head avatar, first-tracked / last-synced timestamps,
   achievement + feature counts, a paginated table for every stat category (used,
   mined, broken, custom, killed, crafted, dropped, killed by, picked up), and
@@ -238,9 +242,20 @@ python3 ingest/advancement_sync.py ingest/config.ini --dry-run   # count only
 Requires `mysql-connector-python` and `paramiko` (the same deps `sync_stats.py`
 already uses).
 
-Until it has run once, the two achievement leaderboards and the **Datapack
-Features** page are empty (they render normally, with no rows). Run it against
-the same database the web app uses, then reload the site.
+Until it has run once, the two achievement leaderboards, the **Advancements**
+page and the **Datapack Features** page are empty (they render normally, with no
+rows). Run it against the same database the web app uses, then reload the site.
+
+#### What the Advancements page can and cannot show
+
+Only advancements that **at least one player has earned** can ever be listed.
+Minecraft stores per-player *progress* (`world/advancements/<uuid>.json`), not
+the game's catalogue of advancements; the definitions live inside the datapacks
+and the server jar, which the parser does not read. There is therefore no source
+of truth for "advancements that exist but nobody has earned", and they cannot be
+listed. A player file may contain entries marked `done: false` (partially
+progressed, e.g. some biomes for `adventuring_time`); those are still only
+visible because a player has touched them.
 
 ---
 

@@ -90,6 +90,29 @@ function clearApp() {
   return app;
 }
 
+// A lightweight modal dialog. Returns the overlay element; the caller fills in
+// the content. Closes on backdrop click or Escape.
+function openModal(title, bodyEl) {
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+
+  const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } },
+    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'modal-head' },
+        h('h2', {}, title),
+        h('button', { class: 'modal-close', type: 'button', 'aria-label': 'Close', onclick: close }, '✕')
+      ),
+      h('div', { class: 'modal-body' }, bodyEl)
+    )
+  );
+  document.addEventListener('keydown', onKey);
+  document.body.append(overlay);
+  return overlay;
+}
+
 function showError(err) {
   const app = document.getElementById('app');
   app.replaceChildren(h('div', { class: 'error' }, `⚠️ ${err.message || err}`));
@@ -147,6 +170,7 @@ async function route() {
     if (parts.length === 0) return await renderLeaderboardIndex(app);
     if (parts[0] === 'leaderboards' && parts[1]) return await renderLeaderboard(app, parts[1], query);
     if (parts[0] === 'leaderboards') return await renderLeaderboardIndex(app);
+    if (parts[0] === 'advancements') return await renderAdvancements(app, query);
     if (parts[0] === 'features') return await renderFeatures(app, query);
     if (parts[0] === 'players') return await renderPlayers(app, query);
     if (parts[0] === 'player' && parts[1]) return await renderPlayer(app, parts[1], query);
@@ -431,6 +455,186 @@ async function renderPlayer(app, name, query) {
         )
       )
     )
+  );
+}
+
+// ---------------------------------------------------------------------------
+// views: advancements
+// ---------------------------------------------------------------------------
+
+const KIND_LABELS = {
+  achievement: 'Achievements',
+  tutorial: 'Datapack features',
+  recipe: 'Recipes',
+};
+
+function kindFilterValues(query) {
+  const raw = query.kind;
+  if (raw === undefined) return ['achievement', 'tutorial'];
+  if (raw === '') return [];
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+async function showAdvancementPlayers(advancementId, displayName) {
+  const body = h('p', { class: 'loading' }, 'Loading…');
+  openModal(displayName, body);
+  try {
+    const data = await api(`/advancements/${encodeURIComponent(advancementId)}/players`);
+    if (!data.players.length) {
+      body.replaceChildren(h('p', { class: 'empty' }, 'No players have earned this.'));
+      return;
+    }
+    body.replaceChildren(
+      h('p', { class: 'hint', style: 'margin:0 0 10px' },
+        `${data.count.toLocaleString()} ${data.count === 1 ? 'player has' : 'players have'} earned this.`),
+      h('table', { class: 'data' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Player'), h('th', {}, 'Earned'))),
+        h('tbody', {}, data.players.map((p) =>
+          h('tr', {},
+            h('td', {}, h('span', { class: 'player-cell' }, headImg(p.name), playerLink(p.name))),
+            h('td', { class: 'muted' }, p.earned_at ? new Date(p.earned_at.replace(' ', 'T') + 'Z').toLocaleString() : '—')
+          )
+        ))
+      )
+    );
+  } catch (err) {
+    body.replaceChildren(h('div', { class: 'error' }, `⚠️ ${err.message || err}`));
+  }
+}
+
+async function renderAdvancements(app, query) {
+  setNav('advancements');
+
+  const kinds = kindFilterValues(query);
+  const params = new URLSearchParams();
+  params.set('kind', kinds.join(','));
+  if (query.namespace) params.set('namespace', query.namespace);
+  if (query.q) params.set('q', query.q);
+  if (query.sort) params.set('sort', query.sort);
+  if (query.dir) params.set('dir', query.dir);
+  params.set('page', query.page || '1');
+  params.set('pageSize', query.pageSize || '25');
+
+  const data = await api(`/advancements?${params.toString()}`);
+  const activeNamespaces = new Set(String(query.namespace || '').split(',').filter(Boolean));
+
+  // --- kind checkboxes -----------------------------------------------------
+  const kindBoxes = h('div', { class: 'filter-row' },
+    h('span', { class: 'filter-label' }, 'Types:'),
+    ['achievement', 'tutorial', 'recipe'].map((kind) =>
+      h('label', { class: 'check' },
+        h('input', {
+          type: 'checkbox',
+          checked: kinds.includes(kind),
+          onchange: (e) => {
+            const next = new Set(kinds);
+            if (e.target.checked) next.add(kind); else next.delete(kind);
+            // Preserve a stable order so the URL is predictable.
+            const ordered = ['achievement', 'tutorial', 'recipe'].filter((k) => next.has(k));
+            setQuery({ kind: ordered.join(','), page: '1' });
+          },
+        }),
+        KIND_LABELS[kind]
+      )
+    )
+  );
+
+  // --- namespace checkboxes ------------------------------------------------
+  // One checkbox per source namespace. The badge shows how many distinct
+  // advancements it contributes; the kinds it contains are shown as a tooltip.
+  const namespaceBoxes = data.namespaces.map((ns) => {
+    const kinds = String(ns.kinds || '').split(',')
+      .map((k) => KIND_LABELS[k.trim()] || k.trim())
+      .filter(Boolean);
+    return h('label', { class: 'check', title: kinds.length ? kinds.join(' + ') : '' },
+      h('input', {
+        type: 'checkbox',
+        checked: activeNamespaces.has(ns.namespace),
+        onchange: (e) => {
+          const next = new Set(activeNamespaces);
+          if (e.target.checked) next.add(ns.namespace); else next.delete(ns.namespace);
+          setQuery({ namespace: [...next].sort().join(','), page: '1' });
+        },
+      }),
+      ns.namespace,
+      h('span', { class: 'badge' }, String(ns.entries))
+    );
+  });
+
+  const filters = h('div', { class: 'filters card' },
+    h('div', { class: 'card-body' },
+      kindBoxes,
+      h('div', { class: 'filter-row' },
+        h('span', { class: 'filter-label' }, 'Sources:'),
+        namespaceBoxes.length
+          ? namespaceBoxes
+          : h('span', { class: 'muted' }, 'No data yet.'),
+        activeNamespaces.size
+          ? h('button', { class: 'btn link', onclick: () => setQuery({ namespace: '', page: '1' }) }, 'Clear')
+          : null
+      ),
+      h('form', { class: 'filter-row', onsubmit: (e) => {
+        e.preventDefault();
+        setQuery({ q: e.target.q.value.trim(), page: '1' });
+      } },
+        h('input', { name: 'q', type: 'search', value: query.q || '', placeholder: 'Filter by advancement id…', autocomplete: 'off' }),
+        h('button', { class: 'btn', type: 'submit' }, 'Filter')
+      )
+    )
+  );
+
+  // --- table ---------------------------------------------------------------
+  const thead = h('thead');
+  const headRow = h('tr');
+  const sortableCols = [
+    { key: 'advancement', label: 'Advancement', numeric: false },
+    { key: 'namespace', label: 'Source', numeric: false },
+    { key: 'players', label: 'Players', numeric: true },
+  ];
+  for (const col of sortableCols) {
+    const sorted = data.sort === col.key;
+    const th = h('th', { class: ['sortable', col.numeric ? 'num' : '', sorted ? 'sorted' : ''].filter(Boolean).join(' ') },
+      col.label, sorted ? h('span', { class: 'arrow' }, data.dir === 'asc' ? '▲' : '▼') : null);
+    th.addEventListener('click', () => {
+      const nextDir = sorted ? (data.dir === 'asc' ? 'desc' : 'asc') : (col.numeric ? 'desc' : 'asc');
+      setQuery({ sort: col.key, dir: nextDir, page: '1' });
+    });
+    headRow.append(th);
+  }
+  thead.append(headRow);
+
+  const tbody = h('tbody');
+  for (const row of data.rows) {
+    const label = prettifyId(row.advancement_id);
+    const tr = h('tr', { class: 'clickable', title: `Click to see who earned “${label}”` });
+    tr.append(
+      h('td', {}, h('span', { class: 'mono' }, label),
+        row.kind !== 'achievement' ? h('span', { class: 'badge kind' }, KIND_LABELS[row.kind] || row.kind) : null),
+      h('td', { class: 'muted' }, row.namespace),
+      h('td', { class: 'num' }, Number(row.players).toLocaleString())
+    );
+    tr.addEventListener('click', () => showAdvancementPlayers(row.advancement_id, label));
+    tbody.append(tr);
+  }
+
+  const table = h('table', { class: 'data' }, thead, tbody);
+
+  const body = data.rows.length
+    ? h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, table), buildPagination(data))
+    : h('div', { class: 'card' }, h('div', { class: 'empty' },
+        kinds.length === 0
+          ? 'No types selected — tick a box above to show advancements.'
+          : 'No advancements match these filters.'));
+
+  app.replaceChildren(
+    h('div', { class: 'page-head' },
+      h('h1', {}, 'Advancements'),
+      h('p', {}, 'Every advancement earned by at least one player, with how many players have it. Click a row to see who earned it.'),
+      h('p', { class: 'hint' },
+        'Only advancements at least one player has earned appear here: Minecraft records per-player progress, not the game’s full advancement list, so unearned advancements cannot be listed.')
+    ),
+    filters,
+    body
   );
 }
 
