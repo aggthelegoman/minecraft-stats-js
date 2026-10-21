@@ -1,4 +1,5 @@
 import { pool } from './db.js';
+import { isMissingTable } from './ensureTables.js';
 
 // Saved leaderboards created from the admin SQL playground. Each row holds a
 // single SELECT; the leaderboard API wraps it exactly like the built-in ones.
@@ -54,15 +55,25 @@ export async function describeSql(sql) {
 }
 
 export async function listCustomLeaderboards() {
-  const [rows] = await pool.query(
-    'SELECT slug, title, description, sql_text, columns_json, created_at, updated_at FROM custom_leaderboards ORDER BY title'
-  );
-  return rows;
+  try {
+    const [rows] = await pool.query(
+      'SELECT slug, title, description, sql_text, columns_json, created_at, updated_at FROM custom_leaderboards ORDER BY title'
+    );
+    return rows;
+  } catch (err) {
+    if (isMissingTable(err)) return [];
+    throw err;
+  }
 }
 
 export async function getCustomLeaderboard(slug) {
-  const [rows] = await pool.query('SELECT * FROM custom_leaderboards WHERE slug = ? LIMIT 1', [slug]);
-  return rows[0] || null;
+  try {
+    const [rows] = await pool.query('SELECT * FROM custom_leaderboards WHERE slug = ? LIMIT 1', [slug]);
+    return rows[0] || null;
+  } catch (err) {
+    if (isMissingTable(err)) return null;
+    throw err;
+  }
 }
 
 export async function createCustomLeaderboard({ slug, title, description, sql }) {

@@ -28,7 +28,7 @@
   color-scheme: light;
 }
 
-/* Dark theme */
+/* Dark theme — explicit choice via the toggle. */
 :root[data-theme="dark"] {
   --bg: #14171c;
   --bg-elev: #1c2027;
@@ -41,6 +41,24 @@
   --row-hover: #232b26;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.5);
   color-scheme: dark;
+}
+
+/* Dark theme — following the operating system, until the user picks a theme.
+   `:not([data-theme])` means an explicit light/dark choice always wins. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg: #14171c;
+    --bg-elev: #1c2027;
+    --bg-subtle: #23272f;
+    --text: #e7eaee;
+    --text-muted: #a2a9b4;
+    --border: #2c313a;
+    --border-strong: #3a414b;
+    --row-alt: #1a1e24;
+    --row-hover: #232b26;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -248,6 +266,7 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
 
 .mono { font-family: var(--mono); font-size: 0.86rem; }
 .muted { color: var(--text-muted); }
+.hint { color: var(--text-muted); font-size: 0.84rem; margin-top: 6px; }
 
 /* ==========================================================================
    Pagination

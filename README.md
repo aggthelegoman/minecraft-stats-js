@@ -26,9 +26,10 @@ from one new table (`player_advancements`) that stores a flattened copy of
   - Kill / Death Ratio (PvP + overall, in one table)
   - Achievements earned (per player)
   - Achievements by popularity (click a header to flip rarest / most common)
-- **Player pages**: head avatar, first/last seen, achievement + feature counts,
-  a paginated table for every stat category (used, mined, broken, custom, killed,
-  crafted, dropped, killed by, picked up), and recent achievements.
+- **Player pages**: head avatar, first-tracked / last-synced timestamps,
+  achievement + feature counts, a paginated table for every stat category (used,
+  mined, broken, custom, killed, crafted, dropped, killed by, picked up), and
+  recent achievements.
 - **Datapack Features**: tutorial/toggle "advancements" from datapacks are shown
   here instead of polluting the achievement leaderboards.
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle
@@ -53,12 +54,18 @@ from one new table (`player_advancements`) that stores a flattened copy of
 ```bash
 cp .env.example .env      # then edit it
 npm install
-
-# If you are pointing at a live database, create the extra tables:
-npm run db:init
-
 npm start                 # http://localhost:3000
 ```
+
+The app creates its own two tables (`player_advancements`,
+`custom_leaderboards`) automatically at startup, so pointing `.env` at an
+existing stats database is enough. `npm run db:init` is only needed to create a
+brand-new database (or use `npm run db:reset` for a scratch database).
+
+> **Player timestamps:** the stats ingestion stamps `players.first_seen` when it
+> first inserts a row and `players.last_seen` every time it imports stats.
+> Minecraft's stats files do not record logins, so these are *not* real
+> join/logout times; the UI labels them **First tracked** and **Last synced**.
 
 ### `.env`
 
@@ -71,6 +78,8 @@ npm start                 # http://localhost:3000
 | `SESSION_TTL_HOURS` | Admin session lifetime (default `12`) |
 | `COOKIE_SECURE` | Set to `1` when serving over HTTPS |
 | `SITE_TITLE` / `SITE_LOGO_URL` | Branding |
+| `FETCH_HEADS_ON_DEMAND` | Set to `0` to disable fetching missing heads from mc-heads.net at request time (default: enabled) |
+| `PLAYER_SKINS_DIR` | Override the head-image folder (default: `./player_skins`) |
 | `DATA_DIR` | *Dev only.* Folder with sample data for `npm run db:seed` |
 
 Player heads are served from `./player_skins/` at `/skins`. Names follow the
@@ -79,12 +88,17 @@ existing convention:
 - Java: `player_skins/<name>_head.png`
 - Bedrock / Floodgate: `player_skins/.<name>_head.png` (leading dot kept)
 
-Missing images fall back to a built-in placeholder. To fetch heads in bulk:
+Missing images fall back to a built-in placeholder. Heads are also fetched
+**on demand** the first time a known player's image is requested, then cached in
+`player_skins/`. To fetch everything up front:
 
 ```bash
 npm run fetch-heads            # only missing heads
 npm run fetch-heads -- --force # re-download all
 ```
+
+Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from contacting mc-heads.net;
+new players then show the placeholder until `npm run fetch-heads` is run.
 
 ### Local development with sample data
 
@@ -107,7 +121,7 @@ New tables created by this app:
 
 ```
 player_advancements(
-  id, uuid -> players.uuid, advancement_id, namespace,
+  id, uuid, advancement_id, namespace,
   kind ENUM('achievement','recipe','tutorial'), done,
   criteria, earned_at, updated_at,
   UNIQUE(uuid, advancement_id)
@@ -118,6 +132,11 @@ custom_leaderboards(
   created_at, updated_at, UNIQUE(slug)
 )
 ```
+
+Both are created with `CREATE TABLE IF NOT EXISTS` at startup (and by
+`npm run db:init`). `player_advancements` deliberately has no foreign key:
+existing `players` tables may use a different collation, and MariaDB rejects a
+foreign key across mismatched `CHAR` collations.
 
 `kind` is decided at ingest time by `config/advancement-classification.json`
 (see below). Recipes (`*:recipes/**`) are not stored — they are auto-unlocked and
@@ -148,7 +167,7 @@ loader and by the production Python `advancement_sync.py`.
 | --- | --- |
 | `npm start` | Run the server |
 | `npm run dev` | Run with `--watch` |
-| `npm run db:init` | Create the database + tables (add `--drop` to reset) |
+| `npm run db:init` | Create a new database + tables (add `--drop` to reset) |
 | `npm run db:seed` | Load sample data from `DATA_DIR` (dev only) |
 | `npm run db:reset` | `db:init --drop` then `db:seed` |
 | `npm run fetch-heads` | Download player head images into `player_skins/` |
@@ -190,6 +209,10 @@ python3 ingest/advancement_sync.py ingest/config.ini --dry-run   # count only
 
 Requires `mysql-connector-python` and `paramiko` (the same deps `sync_stats.py`
 already uses).
+
+Until it has run once, the two achievement leaderboards and the **Datapack
+Features** page are empty (they render normally, with no rows). Run it against
+the same database the web app uses, then reload the site.
 
 ---
 

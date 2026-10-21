@@ -1,0 +1,73 @@
+import { pool } from './db.js';
+
+// The app adds two tables on top of the existing stats schema. They are created
+// idempotently at boot so `npm start` works against an already-populated
+// database without a separate migration step.
+//
+// Deliberately NO foreign keys here: the target database may use a different
+// collation than ours (e.g. utf8mb4_general_ci), and MySQL refuses to create a
+// FK between CHAR columns with mismatched collations. The app tolerates
+// orphaned rows; `advancement_sync.py` replaces a player's rows wholesale.
+// Names are left unquoted deliberately — they are fixed identifiers.
+
+const APP_TABLES = [
+  {
+    name: 'player_advancements',
+    sql: `CREATE TABLE IF NOT EXISTS player_advancements (
+      id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      uuid            CHAR(36)        NOT NULL,
+      advancement_id  VARCHAR(255)    NOT NULL,
+      namespace       VARCHAR(64)     NOT NULL,
+      kind            ENUM('achievement','recipe','tutorial') NOT NULL DEFAULT 'achievement',
+      done            TINYINT(1)      NOT NULL DEFAULT 0,
+      criteria        VARCHAR(255)    NULL,
+      earned_at       DATETIME        NULL,
+      updated_at      DATETIME        NULL,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_adv_uuid_id (uuid, advancement_id),
+      KEY idx_adv_uuid (uuid),
+      KEY idx_adv_id (advancement_id),
+      KEY idx_adv_namespace (namespace),
+      KEY idx_adv_kind (kind)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'custom_leaderboards',
+    sql: `CREATE TABLE IF NOT EXISTS custom_leaderboards (
+      id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      slug         VARCHAR(64)     NOT NULL,
+      title        VARCHAR(160)    NOT NULL,
+      description  VARCHAR(500)    NULL,
+      sql_text     TEXT            NOT NULL,
+      columns_json TEXT            NOT NULL,
+      created_at   DATETIME        NOT NULL,
+      updated_at   DATETIME        NOT NULL,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_custom_slug (slug)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+];
+
+/** True when a query failed because an optional app table hasn't been created. */
+export function isMissingTable(err) {
+  return Boolean(err) && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146);
+}
+
+/**
+ * Create the app-owned tables if they don't exist.
+ * @returns {Promise<string[]>} names of tables that were created
+ */
+export async function ensureAppTables() {
+  const created = [];
+  for (const table of APP_TABLES) {
+    const [[row]] = await pool.query(
+      `SELECT COUNT(*) AS n
+         FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+      [table.name]
+    );
+    if (row.n === 0) created.push(table.name);
+    await pool.query(table.sql);
+  }
+  return created;
+}

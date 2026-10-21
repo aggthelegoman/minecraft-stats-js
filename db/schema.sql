@@ -151,10 +151,10 @@ CREATE TABLE IF NOT EXISTS player_advancements (
   updated_at      DATETIME        NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uk_adv_uuid_id (uuid, advancement_id),
+  KEY idx_adv_uuid (uuid),
   KEY idx_adv_id (advancement_id),
   KEY idx_adv_namespace (namespace),
-  KEY idx_adv_kind (kind),
-  CONSTRAINT fk_adv_player FOREIGN KEY (uuid) REFERENCES players (uuid) ON DELETE CASCADE
+  KEY idx_adv_kind (kind)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Leaderboards saved from the admin SQL playground. Each row is a single SELECT

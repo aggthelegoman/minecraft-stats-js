@@ -245,15 +245,15 @@ def ensure_advancements_table(conn: MySQLConnection, table: str) -> None:
         earned_at DATETIME NULL,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         UNIQUE KEY uk_adv_uuid_id (uuid, advancement_id),
+        INDEX idx_adv_uuid (uuid),
         INDEX idx_adv_id (advancement_id),
         INDEX idx_adv_namespace (namespace),
-        INDEX idx_adv_kind (kind),
-        CONSTRAINT fk_{table}_player FOREIGN KEY (uuid)
-            REFERENCES players(uuid)
-            ON DELETE CASCADE
-            ON UPDATE CASCADE
+        INDEX idx_adv_kind (kind)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     """
+    # No foreign key on purpose: an existing `players` table may use a different
+    # collation, and MySQL/MariaDB rejects a FK between CHAR columns whose
+    # collations differ (errno 150). Orphaned rows are harmless here.
     with conn.cursor() as cur:
         cur.execute(create_sql)
     conn.commit()
@@ -291,8 +291,8 @@ def replace_advancements(
         if rows:
             insert_sql = f"""
             INSERT INTO `{table}`
-                (uuid, advancement_id, namespace, kind, done, criteria, earned_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (uuid, advancement_id, namespace, kind, done, criteria, earned_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
             ON DUPLICATE KEY UPDATE
                 namespace = VALUES(namespace),
                 kind = VALUES(kind),

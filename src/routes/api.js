@@ -8,6 +8,7 @@ import {
   toDefinition,
 } from '../customLeaderboards.js';
 import { STAT_CATEGORIES, STAT_CATEGORY_SET, tableForCategory } from '../categories.js';
+import { isMissingTable } from '../ensureTables.js';
 
 export const apiRouter = express.Router();
 
@@ -86,15 +87,25 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
     const offset = (page - 1) * pageSize;
 
-    const [[{ total }]] = await pool.query(
-      `SELECT COUNT(*) AS total FROM (${built.sql}) AS t`,
-      params
-    );
+    // If an optional table (e.g. player_advancements) hasn't been created yet,
+    // return an empty page rather than failing the whole leaderboard.
+    let total = 0;
+    let rows = [];
+    try {
+      const [[countRow]] = await pool.query(
+        `SELECT COUNT(*) AS total FROM (${built.sql}) AS t`,
+        params
+      );
+      total = countRow.total;
 
-    const [rows] = await pool.query(
-      `SELECT * FROM (${built.sql}) AS t ORDER BY \`${sort}\` ${dir} LIMIT ? OFFSET ?`,
-      [...params, pageSize, offset]
-    );
+      const [result] = await pool.query(
+        `SELECT * FROM (${built.sql}) AS t ORDER BY \`${sort}\` ${dir} LIMIT ? OFFSET ?`,
+        [...params, pageSize, offset]
+      );
+      rows = result;
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
 
     res.json({
       id: lb.id,
@@ -122,7 +133,8 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
 apiRouter.get('/players', async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim();
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    // The players page lists everyone; a few hundred players is the expected size.
+    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit, 10) || 500));
     const [rows] = await pool.query(
       `SELECT uuid, name, first_seen, last_seen
        FROM players
@@ -152,32 +164,47 @@ apiRouter.get('/players/:id', async (req, res, next) => {
 
     const uuid = player.uuid;
 
-    const [[{ achievement_count }]] = await pool.query(
-      `SELECT COUNT(*) AS achievement_count FROM player_advancements
-       WHERE uuid = ? AND kind = 'achievement' AND done = 1`,
-      [uuid]
-    );
-    const [[{ feature_count }]] = await pool.query(
-      `SELECT COUNT(*) AS feature_count FROM player_advancements
-       WHERE uuid = ? AND kind = 'tutorial' AND done = 1`,
-      [uuid]
-    );
-    const [recent] = await pool.query(
-      `SELECT advancement_id, namespace, earned_at FROM player_advancements
-       WHERE uuid = ? AND kind = 'achievement' AND done = 1 AND earned_at IS NOT NULL
-       ORDER BY earned_at DESC LIMIT 10`,
-      [uuid]
-    );
+    let achievement_count = 0;
+    let feature_count = 0;
+    let recent = [];
+    try {
+      const [[ach]] = await pool.query(
+        `SELECT COUNT(*) AS achievement_count FROM player_advancements
+         WHERE uuid = ? AND kind = 'achievement' AND done = 1`,
+        [uuid]
+      );
+      const [[feat]] = await pool.query(
+        `SELECT COUNT(*) AS feature_count FROM player_advancements
+         WHERE uuid = ? AND kind = 'tutorial' AND done = 1`,
+        [uuid]
+      );
+      const [rec] = await pool.query(
+        `SELECT advancement_id, namespace, earned_at FROM player_advancements
+         WHERE uuid = ? AND kind = 'achievement' AND done = 1 AND earned_at IS NOT NULL
+         ORDER BY earned_at DESC LIMIT 10`,
+        [uuid]
+      );
+      achievement_count = ach.achievement_count;
+      feature_count = feat.feature_count;
+      recent = rec;
+    } catch (err) {
+      // player_advancements not created yet -> show zeroes instead of failing.
+      if (!isMissingTable(err)) throw err;
+    }
 
     // Per-category row counts + top entry, for the stats tabs.
     const categories = [];
     for (const category of STAT_CATEGORIES) {
       const table = tableForCategory(category);
-      const [[{ count }]] = await pool.query(
-        `SELECT COUNT(*) AS count FROM ${table} WHERE uuid = ?`,
-        [uuid]
-      );
-      if (count > 0) categories.push({ category, count });
+      try {
+        const [[{ count }]] = await pool.query(
+          `SELECT COUNT(*) AS count FROM ${table} WHERE uuid = ?`,
+          [uuid]
+        );
+        if (count > 0) categories.push({ category, count });
+      } catch (err) {
+        if (!isMissingTable(err)) throw err;
+      }
     }
 
     res.json({
@@ -208,15 +235,23 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
     const offset = (page - 1) * pageSize;
 
-    const [[{ total }]] = await pool.query(
-      `SELECT COUNT(*) AS total FROM ${table} WHERE uuid = ?`,
-      [player.uuid]
-    );
-    const [rows] = await pool.query(
-      `SELECT stat_key, stat_value FROM ${table}
-       WHERE uuid = ? ORDER BY ${sortColumn} ${dir} LIMIT ? OFFSET ?`,
-      [player.uuid, pageSize, offset]
-    );
+    let total = 0;
+    let rows = [];
+    try {
+      const [[countRow]] = await pool.query(
+        `SELECT COUNT(*) AS total FROM ${table} WHERE uuid = ?`,
+        [player.uuid]
+      );
+      const [result] = await pool.query(
+        `SELECT stat_key, stat_value FROM ${table}
+         WHERE uuid = ? ORDER BY ${sortColumn} ${dir} LIMIT ? OFFSET ?`,
+        [player.uuid, pageSize, offset]
+      );
+      total = countRow.total;
+      rows = result;
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
 
     res.json({
       category,
@@ -237,12 +272,17 @@ apiRouter.get('/players/:id/features', async (req, res, next) => {
   try {
     const player = await findPlayer(req.params.id);
     if (!player) return res.status(404).json({ error: 'Player not found' });
-    const [rows] = await pool.query(
-      `SELECT advancement_id, namespace, done, earned_at FROM player_advancements
-       WHERE uuid = ? AND kind = 'tutorial'
-       ORDER BY namespace, advancement_id`,
-      [player.uuid]
-    );
+    let rows = [];
+    try {
+      [rows] = await pool.query(
+        `SELECT advancement_id, namespace, done, earned_at FROM player_advancements
+         WHERE uuid = ? AND kind = 'tutorial'
+         ORDER BY namespace, advancement_id`,
+        [player.uuid]
+      );
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
     res.json(rows);
   } catch (err) {
     next(err);
@@ -255,20 +295,26 @@ apiRouter.get('/players/:id/features', async (req, res, next) => {
 
 apiRouter.get('/features', async (_req, res, next) => {
   try {
-    const [namespaces] = await pool.query(
-      `SELECT namespace, COUNT(DISTINCT advancement_id) AS entries
-       FROM player_advancements
-       WHERE kind = 'tutorial'
-       GROUP BY namespace
-       ORDER BY entries DESC`
-    );
-    const [entries] = await pool.query(
-      `SELECT advancement_id, namespace, SUM(done) AS players, COUNT(*) AS seen_by
-       FROM player_advancements
-       WHERE kind = 'tutorial'
-       GROUP BY advancement_id, namespace
-       ORDER BY namespace, advancement_id`
-    );
+    let namespaces = [];
+    let entries = [];
+    try {
+      [namespaces] = await pool.query(
+        `SELECT namespace, COUNT(DISTINCT advancement_id) AS entries
+         FROM player_advancements
+         WHERE kind = 'tutorial'
+         GROUP BY namespace
+         ORDER BY entries DESC`
+      );
+      [entries] = await pool.query(
+        `SELECT advancement_id, namespace, SUM(done) AS players, COUNT(*) AS seen_by
+         FROM player_advancements
+         WHERE kind = 'tutorial'
+         GROUP BY advancement_id, namespace
+         ORDER BY namespace, advancement_id`
+      );
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
     res.json({ namespaces, entries });
   } catch (err) {
     next(err);

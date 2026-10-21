@@ -38,4 +38,10 @@ export const config = {
       ? path.resolve(process.env.PLAYER_SKINS_DIR)
       : path.join(ROOT, 'player_skins'),
   },
+
+  skins: {
+    // When a head is missing from disk, fetch it once from mc-heads.net and cache
+    // it. Set FETCH_HEADS_ON_DEMAND=0 to disable all outbound requests.
+    fetchOnDemand: process.env.FETCH_HEADS_ON_DEMAND !== '0',
+  },
 };

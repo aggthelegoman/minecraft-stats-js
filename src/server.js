@@ -1,9 +1,12 @@
 import express from 'express';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config.js';
 import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
+import { ensureAppTables } from './ensureTables.js';
+import { pool } from './db.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -23,6 +26,45 @@ app.use(
     dotfiles: 'allow', // Bedrock/Floodgate heads are dot-prefixed (.name_head.png)
   })
 );
+
+// On-demand head fetch: if a head isn't cached on disk, fetch it once from
+// mc-heads.net and write it to the skins folder. Disable with
+// FETCH_HEADS_ON_DEMAND=0. The name is validated and only ever used as a URL
+// path segment, so it cannot escape the skins directory or hit another host.
+const HEAD_FILE_RE = /^(.+)_head\.png$/;
+const HEAD_NAME_RE = /^[A-Za-z0-9_.\- ]{1,32}$/;
+const headsInFlight = new Set();
+const MAX_HEAD_BYTES = 512 * 1024;
+
+app.get('/skins/:file', async (req, res, next) => {
+  if (!config.skins.fetchOnDemand) return next();
+  const match = HEAD_FILE_RE.exec(req.params.file);
+  if (!match) return next();
+  const name = match[1];
+  if (!HEAD_NAME_RE.test(name) || name.includes('..')) return next();
+  if (headsInFlight.has(name)) return next(); // another request is already fetching it
+  headsInFlight.add(name);
+  try {
+    // Only known players are looked up: this keeps arbitrary names from being
+    // sent to the third-party API (and stops the cache from being filled).
+    const [known] = await pool.query('SELECT 1 FROM players WHERE name = ? LIMIT 1', [name]);
+    if (known.length === 0) return next();
+    const response = await fetch(`https://mc-heads.net/head/${encodeURIComponent(name)}/64`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return next();
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.length === 0 || buf.length > MAX_HEAD_BYTES) return next();
+    await fsp.writeFile(path.join(config.paths.playerSkins, `${name}_head.png`), buf);
+    res.set('Cache-Control', 'public, max-age=3600');
+    res.type('png').send(buf);
+  } catch {
+    next(); // fall through to the 404 below -> frontend shows its placeholder
+  } finally {
+    headsInFlight.delete(name);
+  }
+});
+
 // A missing head should 404 (so the <img onerror> fallback kicks in), not fall
 // through to the single-page app and return HTML.
 app.use('/skins', (_req, res) => res.status(404).end());
@@ -43,8 +85,20 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: err.message || 'Internal server error' });
 });
 
-app.listen(config.port, () => {
-  console.log(`Minecraft stats web: http://localhost:${config.port}`);
-  console.log(`  DB: ${config.db.user}@${config.db.host}:${config.db.port}/${config.db.database}`);
-  console.log(`  Skins dir: ${config.paths.playerSkins}`);
-});
+async function start() {
+  try {
+    const created = await ensureAppTables();
+    if (created.length) console.log(`Created app tables: ${created.join(', ')}`);
+  } catch (err) {
+    // Not fatal: the API degrades gracefully when these tables are absent.
+    console.warn(`Could not create app tables (${err.code || err.message}); continuing.`);
+  }
+
+  app.listen(config.port, () => {
+    console.log(`Minecraft stats web: http://localhost:${config.port}`);
+    console.log(`  DB: ${config.db.user}@${config.db.host}:${config.db.port}/${config.db.database}`);
+    console.log(`  Skins dir: ${config.paths.playerSkins}`);
+  });
+}
+
+start();

@@ -7,6 +7,13 @@ const state = {
   leaderboards: [],
 };
 
+// Shown on the players views. The ingestion script stamps `first_seen` when a
+// player row is created and `last_seen` every time stats are imported, so these
+// are *not* login/logout times (Minecraft's stats files don't record those).
+const TIMESTAMP_NOTE =
+  '“First tracked” is when this database first recorded the player; ' +
+  '“Last synced” is the most recent stats import. Minecraft stats do not record login times.';
+
 // ---------------------------------------------------------------------------
 // tiny helpers
 // ---------------------------------------------------------------------------
@@ -94,7 +101,7 @@ function showError(err) {
 
 function initTheme() {
   const saved = localStorage.getItem('theme');
-  if (saved) document.documentElement.dataset.theme = saved;
+  if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
   document.getElementById('theme-toggle').addEventListener('click', () => {
     const current = document.documentElement.dataset.theme
       || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -305,15 +312,16 @@ async function renderPlayers(app, query) {
   app.replaceChildren(
     h('div', { class: 'page-head' },
       h('h1', {}, 'Players'),
-      h('p', {}, q ? `Results for “${q}”` : 'All players')
+      h('p', {}, q ? `Results for “${q}”` : 'All players'),
+      h('p', { class: 'hint' }, TIMESTAMP_NOTE)
     ),
     h('div', { class: 'card' },
       h('div', { class: 'table-wrap' },
         h('table', { class: 'data' },
           h('thead', {}, h('tr', {},
             h('th', {}, 'Player'),
-            h('th', {}, 'First seen'),
-            h('th', {}, 'Last seen')
+            h('th', {}, 'First tracked'),
+            h('th', {}, 'Last synced')
           )),
           h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No players found.')))
         )
@@ -348,7 +356,7 @@ async function renderPlayer(app, name, query) {
     h('div', {},
       h('h1', {}, p.name),
       h('p', { class: 'muted' },
-        `First seen ${p.first_seen || '—'} · Last seen ${p.last_seen || '—'}`)
+        `First tracked ${p.first_seen || '—'} · Last synced ${p.last_seen || '—'}`)
     )
   );
 
