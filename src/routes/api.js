@@ -170,10 +170,11 @@ apiRouter.get('/players/:id', async (req, res, next) => {
     let feature_count = 0;
     let recent = [];
     try {
-      // Both counts come from one query instead of two.
+      // Both counts come from one query instead of two. SUM() returns a
+      // DECIMAL, so cast to SIGNED to keep the same JSON type as COUNT() did.
       const [[adv]] = await pool.query(
-        `SELECT COALESCE(SUM(kind = 'achievement' AND done = 1), 0) AS achievement_count,
-                COALESCE(SUM(kind = 'tutorial'    AND done = 1), 0) AS feature_count
+        `SELECT CAST(COALESCE(SUM(kind = 'achievement' AND done = 1), 0) AS SIGNED) AS achievement_count,
+                CAST(COALESCE(SUM(kind = 'tutorial'    AND done = 1), 0) AS SIGNED) AS feature_count
          FROM player_advancements
          WHERE uuid = ?`,
         [uuid]
