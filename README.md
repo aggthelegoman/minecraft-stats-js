@@ -32,8 +32,10 @@ from one new table (`player_advancements`) that stores a flattened copy of
   Clicking a row opens a list of the players who earned it, with dates.
 - **Player pages**: head avatar, first-tracked / last-synced timestamps,
   achievement + feature counts, a paginated table for every stat category (used,
-  mined, broken, custom, killed, crafted, dropped, killed by, picked up), and
-  recent achievements.
+  mined, broken, custom, killed, crafted, dropped, killed by, picked up), an
+  **Advancements** tab listing the advancements that player has earned, and
+  recent achievements. Clicking any advancement row (on the player page or in
+  the recent-achievements list) opens the list of everyone who earned it.
 - **Datapack Features**: tutorial/toggle "advancements" from datapacks are shown
   here instead of polluting the achievement leaderboards.
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle

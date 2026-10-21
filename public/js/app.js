@@ -364,10 +364,13 @@ async function renderPlayer(app, name, query) {
   const p = data.player;
 
   const categories = data.categories.map((c) => c.category);
-  const activeTab = query.tab && categories.includes(query.tab) ? query.tab : categories[0];
+  // "advancements" is a pseudo-tab: it lives alongside the stat categories but
+  // pulls from player_advancements rather than player_stats_*.
+  const tabs = [...categories, 'advancements'];
+  const activeTab = query.tab && tabs.includes(query.tab) ? query.tab : tabs[0];
 
   const categoryTabs = h('div', { class: 'tabs' },
-    categories.map((cat) =>
+    tabs.map((cat) =>
       h('button', {
         class: cat === activeTab ? 'active' : '',
         onclick: () => setQuery({ tab: cat, page: '1', sort: null, dir: null }),
@@ -395,6 +398,65 @@ async function renderPlayer(app, name, query) {
     header,
     stats
   );
+
+  // --- advancements tab ---
+  if (activeTab === 'advancements') {
+    const params = new URLSearchParams({ page: query.page || '1', pageSize: query.pageSize || '50' });
+    if (query.sort) params.set('sort', query.sort);
+    if (query.dir) params.set('dir', query.dir);
+    if (query.q) params.set('q', query.q);
+    if (query.kind) params.set('kind', query.kind);
+    const advData = await api(`/players/${encodeURIComponent(name)}/advancements?${params}`);
+
+    const cols = [
+      { key: 'advancement', label: 'Advancement', numeric: false },
+      { key: 'namespace', label: 'Source', numeric: false },
+      { key: 'earned', label: 'Earned', numeric: false },
+    ];
+    const headRow = h('tr');
+    for (const col of cols) {
+      const sorted = advData.sort === col.key;
+      const th = h('th', { class: ['sortable', sorted ? 'sorted' : ''].filter(Boolean).join(' ') },
+        col.label, sorted ? h('span', { class: 'arrow' }, advData.dir === 'asc' ? '▲' : '▼') : null);
+      th.addEventListener('click', () => {
+        const nextDir = sorted ? (advData.dir === 'asc' ? 'desc' : 'asc') : 'desc';
+        setQuery({ sort: col.key, dir: nextDir, page: '1' });
+      });
+      headRow.append(th);
+    }
+
+    const bodyRows = advData.rows.map((r) => {
+      const label = prettifyId(r.advancement_id);
+      const tr = h('tr', { class: 'clickable', title: `Click to see who else earned “${label}”` },
+        h('td', {}, h('span', { class: 'mono' }, label),
+          r.kind !== 'achievement' ? h('span', { class: 'badge kind' }, KIND_LABELS[r.kind] || r.kind) : null),
+        h('td', { class: 'muted' }, r.namespace),
+        h('td', { class: 'muted' }, r.earned_at ? new Date(r.earned_at.replace(' ', 'T') + 'Z').toLocaleString() : '—')
+      );
+      tr.addEventListener('click', () => showAdvancementPlayers(r.advancement_id, label));
+      return tr;
+    });
+
+    const card = h('div', { class: 'card' },
+      categoryTabs,
+      h('div', { class: 'table-wrap' },
+        h('table', { class: 'data' },
+          h('thead', {}, headRow),
+          h('tbody', {}, bodyRows.length
+            ? bodyRows
+            : h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No advancements recorded for this player.')))
+        )
+      ),
+      buildPagination({
+        page: advData.page,
+        pageSize: advData.pageSize,
+        total: advData.total,
+        totalPages: advData.totalPages,
+      })
+    );
+    app.append(card);
+    return;
+  }
 
   // --- stat category card (paginated) ---
   if (activeTab) {
@@ -446,12 +508,15 @@ async function renderPlayer(app, name, query) {
       h('div', { class: 'table-wrap' },
         h('table', { class: 'data' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Achievement'), h('th', {}, 'Earned'))),
-          h('tbody', {}, recent.length ? recent.map((a) =>
-            h('tr', {},
-              h('td', { class: 'mono' }, prettifyId(a.advancement_id)),
+          h('tbody', {}, recent.length ? recent.map((a) => {
+            const label = prettifyId(a.advancement_id);
+            const tr = h('tr', { class: 'clickable', title: `Click to see who else earned “${label}”` },
+              h('td', { class: 'mono' }, label),
               h('td', { class: 'muted' }, a.earned_at || '—')
-            )
-          ) : h('tr', {}, h('td', { colspan: 2, class: 'empty' }, 'No achievements recorded.')))
+            );
+            tr.addEventListener('click', () => showAdvancementPlayers(a.advancement_id, label));
+            return tr;
+          }) : h('tr', {}, h('td', { colspan: 2, class: 'empty' }, 'No achievements recorded.')))
         )
       )
     )

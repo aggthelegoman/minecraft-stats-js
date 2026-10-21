@@ -289,6 +289,79 @@ apiRouter.get('/players/:id/features', async (req, res, next) => {
   }
 });
 
+// A single player's advancements, paginated and sortable like a stat category.
+// Unlike /stats/:category these rows are clickable in the UI (they open the list
+// of everyone who earned the same advancement).
+const PLAYER_ADV_SORTS = {
+  advancement: 'advancement_id',
+  namespace: 'namespace',
+  earned: 'earned_at',
+};
+
+apiRouter.get('/players/:id/advancements', async (req, res, next) => {
+  try {
+    const player = await findPlayer(req.params.id);
+    if (!player) return res.status(404).json({ error: 'Player not found' });
+
+    const requestedKinds = String(req.query.kind || 'achievement,tutorial')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s === 'achievement' || s === 'tutorial' || s === 'recipe');
+    const kinds = requestedKinds.length ? requestedKinds : ['achievement', 'tutorial'];
+
+    const q = String(req.query.q || '').trim();
+    const sortKey = PLAYER_ADV_SORTS[req.query.sort] ? req.query.sort : 'earned';
+    const sortColumn = PLAYER_ADV_SORTS[sortKey];
+    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
+    const offset = (page - 1) * pageSize;
+
+    let total = 0;
+    let rows = [];
+    try {
+      const where = [`uuid = ?`, `done = 1`, `kind IN (${kinds.map(() => '?').join(', ')})`];
+      const params = [player.uuid, ...kinds];
+      if (q) {
+        where.push('advancement_id LIKE ?');
+        params.push(`%${q}%`);
+      }
+      const whereSql = where.join(' AND ');
+
+      const [[countRow]] = await pool.query(
+        `SELECT COUNT(*) AS total FROM player_advancements WHERE ${whereSql}`,
+        params
+      );
+      total = countRow.total;
+
+      [rows] = await pool.query(
+        `SELECT advancement_id, namespace, kind, earned_at
+         FROM player_advancements
+         WHERE ${whereSql}
+         ORDER BY ${sortColumn} ${dir}, advancement_id ASC
+         LIMIT ? OFFSET ?`,
+        [...params, pageSize, offset]
+      );
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+
+    res.json({
+      rows,
+      kind: kinds,
+      q,
+      sort: sortKey,
+      dir: dir.toLowerCase(),
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // datapack features (server-wide)
 // ---------------------------------------------------------------------------
