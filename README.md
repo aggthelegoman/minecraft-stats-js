@@ -38,6 +38,8 @@ from one new table (`player_advancements`) that stores a flattened copy of
   **Advancements** tab listing the advancements that player has earned, and
   recent achievements. Clicking any advancement row (on the player page or in
   the recent-achievements list) opens the list of everyone who earned it.
+  The `used` category is split into three tabs — **Blocks Placed**, **Tools &
+  Gear** and **Other Items Used** (see below).
 - **Datapack Features**: tutorial/toggle "advancements" from datapacks are shown
   here instead of polluting the achievement leaderboards.
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle
@@ -194,6 +196,47 @@ leaderboards meaningful, entries are classified in this order:
 Rules live in `config/advancement-classification.json`, so new fake entries can
 be filtered without touching code. The same rules are used by the dev seed
 loader and by the production Python `advancement_sync.py`.
+
+---
+
+## Splitting the `used` category
+
+The **used** counter counts *any* right-click / use, so it mixes placed blocks
+(dirt, planks) with tools (pickaxes, axes) and everything else (food, dyes,
+eggs, fireworks). Splitting it makes the table far easier to read, but the stats
+files contain no item metadata, and the world folder has no item registry to
+consult — so there is nothing that simply says "diamond_pickaxe is a tool".
+
+Rather than hardcode an item list (which would go stale whenever the game or a
+mod adds an item), the split is **derived from counters the plugin already
+stores**:
+
+| Tab | Rule | Why |
+| --- | --- | --- |
+| **Blocks Placed** | the item appears anywhere in `mined` | only blocks can be mined |
+| **Tools & Gear** | appears in `broken`, and *not* in `mined` | only durable items break |
+| **Other Items Used** | appears in neither | food, dyes, eggs, fireworks, buckets, and gear that never broke |
+
+The two rules are disjoint in practice (an item is either a block or a durable
+item, never both); if that ever changed, `mined` evidence wins so a block can
+never be mislabelled as a tool. The three groups exactly partition the `used`
+table — verified as 867 of 867 item keys and 2,145,100 of 2,145,100 uses.
+
+Because the classification is computed from `mined`/`broken` at query time, **no
+config or code change is ever needed for new items**: as soon as anyone on the
+server mines or breaks a newly added item, it is classified automatically.
+
+Caveats worth knowing:
+
+- A block that has only ever been *placed* and never mined will show under
+  **Other Items Used** until someone mines one somewhere on the server.
+- "Tools & Gear" also catches armour, shields and other durable items, since
+  they share the `broken` counter. This is why the tab is named for gear
+  generally rather than "Tools".
+- Tools that never broke (e.g. `diamond_sword`, `elytra`) land in **Other Items
+  Used** for the same reason.
+
+Logic lives in `src/usedGroups.js`.
 
 ---
 

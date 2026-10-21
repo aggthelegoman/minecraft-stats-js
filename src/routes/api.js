@@ -8,6 +8,7 @@ import {
   toDefinition,
 } from '../customLeaderboards.js';
 import { STAT_CATEGORIES, STAT_CATEGORY_SET, tableForCategory } from '../categories.js';
+import { USED_GROUPS, USED_GROUP_IDS, isUsedGroup, usedGroupPredicate } from '../usedGroups.js';
 import { isMissingTable } from '../ensureTables.js';
 
 export const apiRouter = express.Router();
@@ -197,6 +198,19 @@ apiRouter.get('/players/:id', async (req, res, next) => {
     for (const category of STAT_CATEGORIES) {
       const table = tableForCategory(category);
       try {
+        if (category === 'used') {
+          // `used` is presented as three virtual categories (blocks / tools /
+          // other) rather than one flat table. Count each filtered view.
+          for (const groupId of USED_GROUP_IDS) {
+            const predicate = usedGroupPredicate(groupId, 'u');
+            const [[{ count }]] = await pool.query(
+              `SELECT COUNT(*) AS count FROM ${table} u WHERE uuid = ? AND (${predicate.sql})`,
+              [uuid, ...predicate.params]
+            );
+            if (count > 0) categories.push({ category: groupId, count });
+          }
+          continue;
+        }
         const [[{ count }]] = await pool.query(
           `SELECT COUNT(*) AS count FROM ${table} WHERE uuid = ?`,
           [uuid]
@@ -221,31 +235,43 @@ apiRouter.get('/players/:id', async (req, res, next) => {
 apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
   try {
     const category = req.params.category;
-    if (!STAT_CATEGORY_SET.has(category)) {
+    const isUsedGroupCategory = isUsedGroup(category);
+    if (!isUsedGroupCategory && !STAT_CATEGORY_SET.has(category)) {
       return res.status(400).json({ error: 'Unknown stat category' });
     }
     const player = await findPlayer(req.params.id);
     if (!player) return res.status(404).json({ error: 'Player not found' });
 
-    const table = tableForCategory(category);
+    // Virtual `used_*` categories are filtered views of player_stats_used.
+    const table = isUsedGroupCategory ? tableForCategory('used') : tableForCategory(category);
+    const predicate = isUsedGroupCategory ? usedGroupPredicate(category, 'u') : null;
+    const extraWhere = predicate ? ` AND (${predicate.sql})` : '';
+    const extraParams = predicate ? predicate.params : [];
     const sortKey = req.query.sort === 'key' ? 'key' : 'value';
-    const sortColumn = sortKey === 'key' ? 'stat_key' : 'stat_value';
     const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
     const offset = (page - 1) * pageSize;
 
+    // A virtual category needs 'u' as the alias so the predicate can reference it.
+    const from = isUsedGroupCategory ? `${table} u` : table;
+    const keyExpr = isUsedGroupCategory ? 'u.stat_key' : 'stat_key';
+    const valExpr = isUsedGroupCategory ? 'u.stat_value' : 'stat_value';
+    const orderExpr = sortKey === 'key' ? keyExpr : valExpr;
+
     let total = 0;
     let rows = [];
     try {
       const [[countRow]] = await pool.query(
-        `SELECT COUNT(*) AS total FROM ${table} WHERE uuid = ?`,
-        [player.uuid]
+        `SELECT COUNT(*) AS total FROM ${from} WHERE uuid = ?${extraWhere}`,
+        [player.uuid, ...extraParams]
       );
       const [result] = await pool.query(
-        `SELECT stat_key, stat_value FROM ${table}
-         WHERE uuid = ? ORDER BY ${sortColumn} ${dir} LIMIT ? OFFSET ?`,
-        [player.uuid, pageSize, offset]
+        `SELECT ${keyExpr} AS stat_key, ${valExpr} AS stat_value FROM ${from}
+         WHERE uuid = ?${extraWhere}
+         ORDER BY ${orderExpr} ${dir}
+         LIMIT ? OFFSET ?`,
+        [player.uuid, ...extraParams, pageSize, offset]
       );
       total = countRow.total;
       rows = result;
@@ -255,6 +281,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
 
     res.json({
       category,
+      label: isUsedGroupCategory ? USED_GROUPS[category].label : undefined,
       rows,
       sort: sortKey,
       dir: dir.toLowerCase(),

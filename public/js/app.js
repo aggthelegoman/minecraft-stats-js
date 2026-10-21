@@ -374,7 +374,7 @@ async function renderPlayer(app, name, query) {
       h('button', {
         class: cat === activeTab ? 'active' : '',
         onclick: () => setQuery({ tab: cat, page: '1', sort: null, dir: null }),
-      }, cat.replace(/_/g, ' '))
+      }, CATEGORY_LABELS[cat] || cat.replace(/_/g, ' '))
     )
   );
 
@@ -526,6 +526,15 @@ async function renderPlayer(app, name, query) {
 // ---------------------------------------------------------------------------
 // views: advancements
 // ---------------------------------------------------------------------------
+
+// Friendlier headings for stat categories. The `used_*` entries are virtual:
+// they are filtered views of the `used` table (see src/usedGroups.js), split by
+// how the item behaves in practice rather than by a hardcoded item list.
+const CATEGORY_LABELS = {
+  used_blocks: 'Blocks Placed',
+  used_tools: 'Tools & Gear',
+  used_other: 'Other Items Used',
+};
 
 const KIND_LABELS = {
   achievement: 'Achievements',
