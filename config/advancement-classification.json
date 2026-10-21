@@ -10,7 +10,7 @@
     "$comment": "Entries that go to the separate 'Datapack Features' menu instead of counting as achievements.",
     "auto_criteria": ["tick"],
     "namespaces": ["vanillatweaks", "armor_statues"],
-    "id_patterns": ["**/technical/**"],
+    "id_patterns": ["**/technical/**", "blazeandcave:technical/**"],
     "ids": []
   },
 

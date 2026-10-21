@@ -10,7 +10,11 @@ import { config } from './config.js';
 function globToRegExp(glob) {
   // Escape everything except '*', then turn '*' into '.*' ("**" collapses to the same).
   const escaped = String(glob).replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp('^' + escaped.replace(/\*/g, '.*') + '$');
+  // A '/' in the pattern also matches the ':' that separates an advancement's
+  // namespace from its path, so "**/technical/**" also catches
+  // "blazeandcave:technical/stat_branch1_mid".
+  const body = escaped.replace(/\*/g, '.*').replace(/\//g, '[:/]');
+  return new RegExp('^' + body + '$');
 }
 
 let cached = null;

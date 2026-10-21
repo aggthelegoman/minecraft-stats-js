@@ -116,8 +116,18 @@ def load_usercache(path: pathlib.Path) -> Dict[str, str]:
 # ---------------------------------------------------------------------------
 
 def _glob_to_regex(glob: str) -> "re.Pattern[str]":
+    """Translate a simple `*` glob into a regex.
+
+    A `/` in the pattern also matches the `:` that separates an advancement's
+    namespace from its path, so a rule like `**/technical/**` catches
+    `blazeandcave:technical/stat_branch1_mid` as well as plain paths.
+    """
     parts = str(glob).split("*")
-    return re.compile("^" + ".*".join(re.escape(p) for p in parts) + "$")
+    pattern = ".*".join(re.escape(p) for p in parts)
+    # After escaping, a literal '/' appears as '/' (not escaped by re.escape in
+    # Python 3.7+), so it is safe to swap for a character class.
+    pattern = pattern.replace("/", "[:/]")
+    return re.compile("^" + pattern + "$")
 
 
 class Classifier:
