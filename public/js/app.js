@@ -540,31 +540,156 @@ function kindFilterValues(query) {
   return raw.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-async function showAdvancementPlayers(advancementId, displayName) {
-  const body = h('p', { class: 'loading' }, 'Loading…');
+// Modal listing the players who earned a specific advancement. It keeps its own
+// filter/sort/page state (independent of the URL) and defaults to the most
+// recently earned first. `state` lets callers override the defaults, e.g. to
+// sort by name by default.
+function showAdvancementPlayers(advancementId, displayName, state = {}) {
+  const advState = {
+    q: '',
+    sort: state.sort || 'earned',
+    dir: state.dir || 'desc',
+    page: 1,
+    pageSize: 25,
+  };
+
+  const body = h('div');
   openModal(displayName, body);
-  try {
-    const data = await api(`/advancements/${encodeURIComponent(advancementId)}/players`);
-    if (!data.players.length) {
-      body.replaceChildren(h('p', { class: 'empty' }, 'No players have earned this.'));
-      return;
-    }
-    body.replaceChildren(
-      h('p', { class: 'hint', style: 'margin:0 0 10px' },
-        `${data.count.toLocaleString()} ${data.count === 1 ? 'player has' : 'players have'} earned this.`),
-      h('table', { class: 'data' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Player'), h('th', {}, 'Earned'))),
-        h('tbody', {}, data.players.map((p) =>
-          h('tr', {},
-            h('td', {}, h('span', { class: 'player-cell' }, headImg(p.name), playerLink(p.name))),
-            h('td', { class: 'muted' }, p.earned_at ? new Date(p.earned_at.replace(' ', 'T') + 'Z').toLocaleString() : '—')
+
+  async function load() {
+    const params = new URLSearchParams({
+      sort: advState.sort,
+      dir: advState.dir,
+      page: String(advState.page),
+      pageSize: String(advState.pageSize),
+    });
+    if (advState.q) params.set('q', advState.q);
+
+    body.replaceChildren(h('p', { class: 'loading' }, 'Loading…'));
+    try {
+      const data = await api(`/advancements/${encodeURIComponent(advancementId)}/players?${params}`);
+
+      // --- controls --------------------------------------------------------
+      const search = h('input', {
+        type: 'search',
+        value: advState.q,
+        placeholder: 'Filter by player name…',
+        autocomplete: 'off',
+        oninput: (e) => {
+          advState.q = e.target.value.trim();
+          advState.page = 1;
+          // Debounce so we don't fire a request per keystroke.
+          clearTimeout(search._t);
+          search._t = setTimeout(load, 250);
+        },
+      });
+
+      const sortSelect = h('select', {
+        onchange: (e) => {
+          advState.sort = e.target.value;
+          // Dates read best newest-first; names read best A→Z.
+          advState.dir = advState.sort === 'name' ? 'asc' : 'desc';
+          advState.page = 1;
+          load();
+        },
+      },
+        h('option', { value: 'earned', selected: advState.sort === 'earned' }, 'Most recent'),
+        h('option', { value: 'name', selected: advState.sort === 'name' }, 'Player name')
+      );
+
+      const dirButton = h('button', {
+        class: 'btn',
+        type: 'button',
+        title: advState.dir === 'asc' ? 'Ascending' : 'Descending',
+        onclick: () => {
+          advState.dir = advState.dir === 'asc' ? 'desc' : 'asc';
+          advState.page = 1;
+          load();
+        },
+      }, advState.dir === 'asc' ? '↑ Asc' : '↓ Desc');
+
+      const controls = h('div', { class: 'filter-row' },
+        h('label', { class: 'check' }, search),
+        h('span', { class: 'filter-label' }, 'Sort:'),
+        sortSelect,
+        dirButton
+      );
+
+      const summary = h('p', { class: 'hint', style: 'margin:0' },
+        data.total === 0
+          ? 'No players match.'
+          : `${data.total.toLocaleString()} ${data.total === 1 ? 'player has' : 'players have'} earned this.`);
+
+      // --- table -----------------------------------------------------------
+      const sortableCols = [
+        { key: 'name', label: 'Player' },
+        { key: 'earned', label: 'Earned' },
+      ];
+      const headRow = h('tr');
+      for (const col of sortableCols) {
+        const sorted = data.sort === col.key;
+        const th = h('th', { class: ['sortable', sorted ? 'sorted' : ''].filter(Boolean).join(' ') },
+          col.label, sorted ? h('span', { class: 'arrow' }, data.dir === 'asc' ? '▲' : '▼') : null);
+        th.addEventListener('click', () => {
+          if (advState.sort === col.key) {
+            advState.dir = advState.dir === 'asc' ? 'desc' : 'asc';
+          } else {
+            advState.sort = col.key;
+            advState.dir = col.key === 'name' ? 'asc' : 'desc';
+          }
+          advState.page = 1;
+          load();
+        });
+        headRow.append(th);
+      }
+
+      const rows = data.players.map((p) =>
+        h('tr', {},
+          h('td', {}, h('span', { class: 'player-cell' }, headImg(p.name), playerLink(p.name))),
+          h('td', { class: 'muted' }, p.earned_at
+            ? new Date(p.earned_at.replace(' ', 'T') + 'Z').toLocaleString()
+            : '—')
+        )
+      );
+
+      const table = h('table', { class: 'data' },
+        h('thead', {}, headRow),
+        h('tbody', {}, rows.length
+          ? rows
+          : h('tr', {}, h('td', { colspan: 2, class: 'empty' }, 'No players match.')))
+      );
+
+      // --- pager (keeps its own state, not the page URL) --------------------
+      const from = data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
+      const to = Math.min(data.total, data.page * data.pageSize);
+      const pager = data.total > data.pageSize || data.page > 1
+        ? h('div', { class: 'pagination' },
+            h('span', {}, `${from}–${to} of ${data.total.toLocaleString()}`),
+            h('span', { class: 'spacer' }),
+            h('button', {
+              disabled: data.page <= 1,
+              onclick: () => { advState.page = data.page - 1; load(); },
+            }, '‹ Prev'),
+            h('span', {}, `Page ${data.page} / ${data.totalPages}`),
+            h('button', {
+              disabled: data.page >= data.totalPages,
+              onclick: () => { advState.page = data.page + 1; load(); },
+            }, 'Next ›')
           )
-        ))
-      )
-    );
-  } catch (err) {
-    body.replaceChildren(h('div', { class: 'error' }, `⚠️ ${err.message || err}`));
+        : null;
+
+      body.replaceChildren(controls, summary, h('div', { class: 'table-wrap' }, table), pager);
+      // Keep focus in the search box while typing so filtering feels live.
+      if (advState.q) {
+        search.focus();
+        search.setSelectionRange(search.value.length, search.value.length);
+      }
+    } catch (err) {
+      body.replaceChildren(h('div', { class: 'error' }, `⚠️ ${err.message || err}`));
+    }
   }
+
+  load();
 }
 
 async function renderAdvancements(app, query) {

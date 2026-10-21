@@ -29,7 +29,9 @@ from one new table (`player_advancements`) that stores a flattened copy of
 - **Advancements**: every advancement earned by at least one player, with the
   number of players who have it. Filter by type (achievements / datapack
   features / recipes) and by source namespace, search by id, sort and paginate.
-  Clicking a row opens a list of the players who earned it, with dates.
+  Clicking a row opens a list of the players who earned it, with dates —
+  searchable by name, sortable (defaults to most recently earned first) and
+  paginated within the dialog.
 - **Player pages**: head avatar, first-tracked / last-synced timestamps,
   achievement + feature counts, a paginated table for every stat category (used,
   mined, broken, custom, killed, crafted, dropped, killed by, picked up), an

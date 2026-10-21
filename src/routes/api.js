@@ -498,26 +498,73 @@ apiRouter.get('/advancements', async (req, res, next) => {
   }
 });
 
-// The players who have earned a specific advancement.
+// The players who have earned a specific advancement. Supports a name search,
+// sorting (defaults to most recently earned) and pagination so the modal stays
+// usable for advancements that nearly everyone has.
+const ADVANCEMENT_PLAYER_SORTS = {
+  earned: 'earned_at',
+  name: 'name',
+};
+
 apiRouter.get('/advancements/:id/players', async (req, res, next) => {
   try {
     const advancementId = String(req.params.id || '');
+    const q = String(req.query.q || '').trim();
+    const sortKey = ADVANCEMENT_PLAYER_SORTS[req.query.sort] ? req.query.sort : 'earned';
+    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
+    const offset = (page - 1) * pageSize;
+
+    // Players with no known name fall back to their UUID, which has no row in
+    // `players`; sort/search on the coalesced value so they are not dropped.
+    const nameExpr = 'COALESCE(p.name, pa.uuid)';
+
+    let total = 0;
     let rows = [];
     try {
-      [rows] = await pool.query(
-        `SELECT p.name AS name, pa.uuid, pa.earned_at
+      const where = ['pa.advancement_id = ?', 'pa.done = 1'];
+      const params = [advancementId];
+      if (q) {
+        where.push(`${nameExpr} LIKE ?`);
+        params.push(`%${q}%`);
+      }
+      const whereSql = where.join(' AND ');
+
+      const [[countRow]] = await pool.query(
+        `SELECT COUNT(*) AS total
          FROM player_advancements pa
          LEFT JOIN players p ON p.uuid = pa.uuid
-         WHERE pa.advancement_id = ? AND pa.done = 1
-         ORDER BY pa.earned_at IS NULL, pa.earned_at ASC, p.name ASC`,
-        [advancementId]
+         WHERE ${whereSql}`,
+        params
+      );
+      total = countRow.total;
+
+      // NULL earned_at sorts last in both directions.
+      const sortColumn = sortKey === 'name' ? nameExpr : 'pa.earned_at';
+      [rows] = await pool.query(
+        `SELECT ${nameExpr} AS name, pa.uuid, pa.earned_at
+         FROM player_advancements pa
+         LEFT JOIN players p ON p.uuid = pa.uuid
+         WHERE ${whereSql}
+         ORDER BY ${sortColumn} IS NULL, ${sortColumn} ${dir}, ${nameExpr} ASC
+         LIMIT ? OFFSET ?`,
+        [...params, pageSize, offset]
       );
     } catch (err) {
       if (!isMissingTable(err)) throw err;
     }
+
     res.json({
       advancement_id: advancementId,
-      count: rows.length,
+      q,
+      sort: sortKey,
+      dir: dir.toLowerCase(),
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      count: total,
       players: rows.map((r) => ({
         uuid: r.uuid,
         // Fall back to the UUID when no name is known (e.g. not in usercache).

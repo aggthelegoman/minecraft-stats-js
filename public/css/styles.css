@@ -410,6 +410,18 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
 }
 .filter-row input[type='search']:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* Search box inside a `.check` label needs to flex like the bare ones do. */
+.check input[type='search'] { flex: 1 1 160px; }
+.check:has(input[type='search']) { flex: 1 1 200px; min-width: 0; }
+
+.filter-row select {
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+}
+
 .btn.link {
   border-color: transparent;
   background: transparent;
@@ -439,7 +451,7 @@ table.data tbody tr.clickable { cursor: pointer; }
   border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
   width: 100%;
-  max-width: 520px;
+  max-width: 640px;
   max-height: 80vh;
   display: flex;
   flex-direction: column;
