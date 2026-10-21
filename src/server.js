@@ -6,6 +6,7 @@ import { config } from './config.js';
 import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
 import { ensureAppTables } from './ensureTables.js';
+import { initItemClass } from './itemClass.js';
 import { isBedrockName, fetchBedrockHead } from './skins.js';
 import { pool } from './db.js';
 
@@ -112,6 +113,11 @@ async function start() {
     // Not fatal: the API degrades gracefully when these tables are absent.
     console.warn(`Could not create app tables (${err.code || err.message}); continuing.`);
   }
+
+  // The item_class lookup table caches the block/tool/other split of the
+  // `used` stats. It is rebuilt at startup and then on a timer. If it cannot
+  // be created the app falls back to computing the split per query.
+  await initItemClass();
 
   app.listen(config.port, () => {
     console.log(`Minecraft stats web: http://localhost:${config.port}`);

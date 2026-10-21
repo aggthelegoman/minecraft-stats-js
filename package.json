@@ -14,6 +14,7 @@
     "db:seed": "node scripts/seed.js",
     "db:reset": "node scripts/init-db.js --drop && node scripts/seed.js",
     "fetch-heads": "node scripts/fetch-heads.js",
+    "rebuild-item-class": "node scripts/rebuild-item-class.js",
     "dev:server": "bash scripts/dev-server.sh"
   },
   "dependencies": {

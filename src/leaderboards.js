@@ -238,6 +238,49 @@ export const leaderboards = [
       defaultDir: 'asc',
     }),
   },
+
+  {
+    id: 'most-used-items',
+    title: 'Most Used Items',
+    description:
+      'Which items the server uses most, in total and per player. The item type ' +
+      'follows the same block / tool / other split as the player pages.',
+    options: [
+      {
+        key: 'group',
+        label: 'Item type',
+        type: 'select',
+        default: 'block',
+        choices: [
+          { value: 'block', label: 'Blocks Placed' },
+          { value: 'tool', label: 'Tools & Gear' },
+          { value: 'other', label: 'Other Items Used' },
+        ],
+      },
+    ],
+    build: (opts) => {
+      const cls = ['block', 'tool', 'other'].includes(opts.group) ? opts.group : 'block';
+      return {
+        // The item_class lookup table holds one row per distinct item, so this
+        // stays a fast join no matter how many players the server has.
+        sql: `SELECT u.stat_key AS item,
+                     SUM(u.stat_value) AS uses,
+                     COUNT(DISTINCT u.uuid) AS players
+              FROM player_stats_used u
+              JOIN item_class ic ON ic.stat_key = u.stat_key
+              WHERE ic.cls = ?
+              GROUP BY u.stat_key`,
+        params: [cls],
+        columns: [
+          { key: 'item', label: 'Item', entity: true },
+          { key: 'uses', label: 'Total uses', numeric: true },
+          { key: 'players', label: 'Players', numeric: true },
+        ],
+        defaultSort: 'uses',
+        defaultDir: 'desc',
+      };
+    },
+  },
 ];
 
 export function getLeaderboard(id) {

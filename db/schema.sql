@@ -172,3 +172,26 @@ CREATE TABLE IF NOT EXISTS custom_leaderboards (
   UNIQUE KEY uk_custom_slug (slug)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Cached classification of the items in `player_stats_used`: is it a block, a
+-- tool/gear item, or something else? The rule is derived from the mined and
+-- broken tables (see src/usedGroups.js) and is recomputed by the app at
+-- startup and on a timer - see src/itemClass.js.
+--
+-- There is exactly ONE row per distinct item (867 rows today), which is what
+-- makes the lookup independent of the number of players. The mined/broken
+-- tables hold one row per player per item, so probing them directly gets
+-- slower as the server grows.
+--
+-- IMPORTANT: stat_key must use the same collation as
+-- player_stats_used.stat_key, otherwise the join fails with
+-- "Illegal mix of collations" (error 1267). The app creates this table using
+-- the source column's own collation; the definition below is only the
+-- fallback for a brand new database.
+CREATE TABLE IF NOT EXISTS item_class (
+  stat_key   VARCHAR(160) NOT NULL,
+  cls        VARCHAR(16)  NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (stat_key),
+  KEY idx_item_class_cls (cls)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

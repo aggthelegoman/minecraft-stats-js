@@ -222,9 +222,9 @@ item, never both); if that ever changed, `mined` evidence wins so a block can
 never be mislabelled as a tool. The three groups exactly partition the `used`
 table — verified as 867 of 867 item keys and 2,145,100 of 2,145,100 uses.
 
-Because the classification is computed from `mined`/`broken` at query time, **no
-config or code change is ever needed for new items**: as soon as anyone on the
-server mines or breaks a newly added item, it is classified automatically.
+Because the classification is derived from `mined`/`broken`, **no config or code
+change is ever needed for new items**: as soon as anyone on the server mines or
+breaks a newly added item, it is classified automatically.
 
 Caveats worth knowing:
 
@@ -238,6 +238,58 @@ Caveats worth knowing:
 
 Logic lives in `src/usedGroups.js`.
 
+### The `item_class` lookup table
+
+The classification is stored in a small table called `item_class` — **one row
+per distinct item** (867 rows today), not one row per player per item:
+
+| `stat_key` | `cls` |
+| --- | --- |
+| `minecraft:dirt` | `block` |
+| `minecraft:diamond_pickaxe` | `tool` |
+| `minecraft:carrot` | `other` |
+
+Why bother, when the rule could just be evaluated per row?
+
+`player_stats_mined` stores one row **per player per item**, so its index grows
+with the size of the server and the optimizer estimates hundreds of rows to
+probe for every item. `item_class` holds exactly one row per item, so the lookup
+is a unique-key probe no matter how many players the server has. Measured
+server-side as the server grows 1x → 100x, the lookup stays flat at ~0.56 ms
+while the per-row form creeps from 0.71 ms to 0.92 ms. See
+`docs/performance-notes.md`.
+
+**The table is rebuilt automatically:**
+
+| Trigger | Where |
+| --- | --- |
+| Server startup | `src/server.js` → `initItemClass()` |
+| Every 5 minutes | `setInterval` in `src/itemClass.js` → `startItemClassRefresh()` |
+| On demand | `POST /api/admin/item-class/rebuild` (admin only) |
+| From cron | `npm run rebuild-item-class` |
+
+A full rebuild takes ~5 ms locally / ~135 ms on a remote database, so running
+it every few minutes costs almost nothing. The refresh interval is set with
+`ITEM_CLASS_REFRESH_MS` (milliseconds, `0` disables the timer), and the whole
+feature can be switched off with `ITEM_CLASS=0` — the app then falls back to
+evaluating the rule per row, which is slower but needs no extra table.
+
+**The speed-up does not depend on the rebuild.** The queries use the lookup
+table whether it is fresh or five minutes old; a stale table only affects the
+*classification* of a brand-new item (it shows as "other" until the next
+rebuild), never the query plan.
+
+If the table cannot be created — no permission, a collation mismatch, a missing
+`player_stats_used` table — the app logs a warning and falls back to the
+per-row rule automatically. Nothing breaks.
+
+> **Collation gotcha:** `item_class.stat_key` must use the *same* collation as
+> `player_stats_used.stat_key`, otherwise the join fails with
+> "Illegal mix of collations" (error 1267). The app creates the table using
+> the source column's own collation (the live database uses
+> `utf8mb4_general_ci` while the schema file says `utf8mb4_unicode_ci`), so
+> `db/schema.sql` is only a fallback for a brand new database.
+
 ---
 
 ## Scripts
@@ -250,6 +302,7 @@ Logic lives in `src/usedGroups.js`.
 | `npm run db:seed` | Load sample data from `DATA_DIR` (dev only) |
 | `npm run db:reset` | `db:init --drop` then `db:seed` |
 | `npm run fetch-heads` | Download player head images into `player_skins/` |
+| `npm run rebuild-item-class` | Rebuild the `item_class` lookup table now |
 | `npm run dev:server` | Start/stop/restart helper (`start`/`stop`/`restart`) |
 
 ---

@@ -162,30 +162,69 @@ code change. Worth considering if the site ever gets busy.
 
 ## Recommendation
 
-Do A (collapse to one UNION ALL query). Optionally E if the site grows.
+**Implemented: A and B.**
 
-Do NOT do B or C: they add maintenance and a new sync surface for a ~0.3 ms
-server-side saving, while the round trip is 39 ms.
+A (collapse to one UNION ALL query) is the big end-to-end win. B (the lookup
+table) removes the dependence on player count and makes server-wide aggregates
+practical. C is not worth it, and D has nothing left to give.
 
-Reconsider B only if the server grows large enough that the `EXISTS` probe's
-dependence on player count becomes the limiting factor, or if the
-classification is ever needed for server-wide aggregates (see below) - in
-which case the lookup table makes those queries far simpler.
+E (DB on the same host) remains the single biggest lever if the site ever gets
+busy, but it is an infrastructure change rather than a code change.
+
+### What was implemented
+
+| Change | Where |
+| ------ | ----- |
+| All 11 per-category counts in one `UNION ALL` query | `src/categories.js` → `buildCategoryCounts()` |
+| The `used` split read from the `item_class` lookup table | `src/usedGroups.js` → `usedGroupFilter()` |
+| The lookup table: create, rebuild, timer | `src/itemClass.js` |
+| Startup + timer wiring | `src/server.js` → `initItemClass()` |
+| Manual rebuild (admin / CLI) | `POST /api/admin/item-class/rebuild`, `npm run rebuild-item-class` |
+| Server-wide "Most Used Items" leaderboard | `src/leaderboards.js` → `most-used-items` |
+
+### Measured result on the live database (39 ms round trip)
+
+    player page (GET /api/players/:id)
+      before: 690 ms   (14 sequential queries)
+      after:  179 ms   (4 queries)
+      saving: 511 ms per page load (3.9x faster)
+
+The lookup table is rebuilt at startup and then every 5 minutes
+(`ITEM_CLASS_REFRESH_MS`). A full rebuild costs ~5 ms locally and ~135 ms
+against the remote database, so the timer is essentially free. The rebuild only
+affects how *fresh* the classification is; the queries use the same plan
+whether the table is fresh or stale, so the speed-up never depends on it.
+
+If the table cannot be created (permissions, collation mismatch, a missing
+`player_stats_used` table) the app logs a warning and falls back to the
+per-row rule, which is the behaviour the code had before.
+
+### Query form actually used
+
+    -- with the lookup table
+    FROM player_stats_used u
+    LEFT JOIN item_class ic ON ic.stat_key = u.stat_key
+    WHERE u.uuid = ? AND COALESCE(ic.cls, 'other') = ?
+
+The `LEFT JOIN` (rather than `INNER JOIN`) is deliberate: an item that is not in
+the table yet - a brand new item, before the next rebuild - still appears in the
+tab, classified as "other", instead of disappearing from the list. Measured, the
+LEFT JOIN is no slower than the INNER JOIN (0.617 ms vs 0.630 ms).
 
 ### Server-wide aggregates: where the lookup table really pays
 
-The current per-player queries are cheap, but a question like "which block was
-placed most across the whole server" cannot be answered from the `EXISTS`
-form without a scan of the whole `used` table. With a lookup table it is a
-straight join against a 867-row table, and the answer can be cached in the app
-or refreshed on a timer. Worth having if server-wide leaderboards over item
-usage are ever wanted.
+The per-player queries are cheap either way, but a question like "which block
+was placed most across the whole server" cannot be answered from the `EXISTS`
+form without a scan of the whole `used` table. With the lookup table it is a
+straight join against an 867-row table. That is now exposed as the **Most Used
+Items** leaderboard, which totals each item across all players and can be
+filtered to blocks, tools or other items.
 
 ## Summary of the numbers
 
 | Change | Server-side saving | End-to-end saving |
 | ------ | ------------------ | ------------------ |
-| A (UNION ALL, 12 queries -> 1) | n/a (same work) | ~430 ms per player page load |
-| B (lookup table) | ~0.3 ms per query | ~0 (round trip dominates) |
+| A (UNION ALL, 11 queries -> 1) | n/a (same work) | ~511 ms per player page load (measured) |
+| B (lookup table) | ~0.3 ms per query, and flat as the server grows | ~0 (round trip dominates) |
 | E (DB on same host) | ~39 ms per query | ~39 ms per query |
 

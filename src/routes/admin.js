@@ -17,6 +17,11 @@ import {
   slugify,
 } from '../customLeaderboards.js';
 import { leaderboards } from '../leaderboards.js';
+import {
+  rebuildItemClass,
+  itemClassStatus,
+  ensureItemClassTable,
+} from '../itemClass.js';
 
 export const adminRouter = express.Router();
 
@@ -135,5 +140,26 @@ adminRouter.delete('/leaderboards/:slug', async (req, res, next) => {
     res.json({ deleted: true });
   } catch (err) {
     next(err);
+  }
+});
+
+// The item_class lookup table caches which items are blocks, tools or other.
+// It refreshes on a timer, but you can force a rebuild here - useful right
+// after a stats ingest so the split is up to date immediately.
+adminRouter.get('/item-class', (_req, res, next) => {
+  try {
+    res.json(itemClassStatus());
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/item-class/rebuild', async (_req, res, next) => {
+  try {
+    await ensureItemClassTable();
+    const { rows, ms } = await rebuildItemClass();
+    res.json({ rebuilt: true, rows, ms, ...itemClassStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err.sqlMessage || err.message });
   }
 });

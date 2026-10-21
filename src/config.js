@@ -50,4 +50,17 @@ export const config = {
     // to cache and show the default head instead.
     bedrockAllowDefault: process.env.BEDROCK_ALLOW_DEFAULT_SKINS === '1',
   },
+
+  itemClass: {
+    // The `item_class` lookup table caches the block/tool/other split so the
+    // cost of classifying an item does not grow with the number of players.
+    // Set ITEM_CLASS=0 to turn it off; the app then computes the split per
+    // query, which is slower but needs no extra table.
+    enabled: process.env.ITEM_CLASS !== '0',
+    // How often the table is rebuilt, in milliseconds. The split only changes
+    // when a new item appears in the mined/broken tables, so a few minutes of
+    // lag is invisible. Set ITEM_CLASS_REFRESH_MS=0 to only rebuild at startup
+    // and on demand.
+    refreshMs: parseInt(process.env.ITEM_CLASS_REFRESH_MS || '300000', 10),
+  },
 };

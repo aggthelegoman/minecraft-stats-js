@@ -7,8 +7,9 @@ import {
   getCustomLeaderboard,
   toDefinition,
 } from '../customLeaderboards.js';
-import { STAT_CATEGORIES, STAT_CATEGORY_SET, tableForCategory } from '../categories.js';
-import { USED_GROUPS, USED_GROUP_IDS, isUsedGroup, usedGroupPredicate } from '../usedGroups.js';
+import { STAT_CATEGORIES, STAT_CATEGORY_SET, tableForCategory, buildCategoryCounts } from '../categories.js';
+import { USED_GROUPS, USED_GROUP_IDS, isUsedGroup, usedGroupFilter } from '../usedGroups.js';
+import { itemClassReady } from '../itemClass.js';
 import { isMissingTable } from '../ensureTables.js';
 
 export const apiRouter = express.Router();
@@ -169,14 +170,12 @@ apiRouter.get('/players/:id', async (req, res, next) => {
     let feature_count = 0;
     let recent = [];
     try {
-      const [[ach]] = await pool.query(
-        `SELECT COUNT(*) AS achievement_count FROM player_advancements
-         WHERE uuid = ? AND kind = 'achievement' AND done = 1`,
-        [uuid]
-      );
-      const [[feat]] = await pool.query(
-        `SELECT COUNT(*) AS feature_count FROM player_advancements
-         WHERE uuid = ? AND kind = 'tutorial' AND done = 1`,
+      // Both counts come from one query instead of two.
+      const [[adv]] = await pool.query(
+        `SELECT COALESCE(SUM(kind = 'achievement' AND done = 1), 0) AS achievement_count,
+                COALESCE(SUM(kind = 'tutorial'    AND done = 1), 0) AS feature_count
+         FROM player_advancements
+         WHERE uuid = ?`,
         [uuid]
       );
       const [rec] = await pool.query(
@@ -185,41 +184,18 @@ apiRouter.get('/players/:id', async (req, res, next) => {
          ORDER BY earned_at DESC LIMIT 10`,
         [uuid]
       );
-      achievement_count = ach.achievement_count;
-      feature_count = feat.feature_count;
+      achievement_count = adv.achievement_count;
+      feature_count = adv.feature_count;
       recent = rec;
     } catch (err) {
       // player_advancements not created yet -> show zeroes instead of failing.
       if (!isMissingTable(err)) throw err;
     }
 
-    // Per-category row counts + top entry, for the stats tabs.
-    const categories = [];
-    for (const category of STAT_CATEGORIES) {
-      const table = tableForCategory(category);
-      try {
-        if (category === 'used') {
-          // `used` is presented as three virtual categories (blocks / tools /
-          // other) rather than one flat table. Count each filtered view.
-          for (const groupId of USED_GROUP_IDS) {
-            const predicate = usedGroupPredicate(groupId, 'u');
-            const [[{ count }]] = await pool.query(
-              `SELECT COUNT(*) AS count FROM ${table} u WHERE uuid = ? AND (${predicate.sql})`,
-              [uuid, ...predicate.params]
-            );
-            if (count > 0) categories.push({ category: groupId, count });
-          }
-          continue;
-        }
-        const [[{ count }]] = await pool.query(
-          `SELECT COUNT(*) AS count FROM ${table} WHERE uuid = ?`,
-          [uuid]
-        );
-        if (count > 0) categories.push({ category, count });
-      } catch (err) {
-        if (!isMissingTable(err)) throw err;
-      }
-    }
+    // Per-category row counts, for the stats tabs. All of them come back in a
+    // single query (UNION ALL) so the page costs one round trip rather than
+    // one per category.
+    const categories = await countCategories(uuid);
 
     res.json({
       player,
@@ -231,6 +207,54 @@ apiRouter.get('/players/:id', async (req, res, next) => {
     next(err);
   }
 });
+
+/**
+ * Row count per stat category for one player.
+ *
+ * Normally a single UNION ALL query. If one of the stat tables does not exist
+ * (the app can run against a partially populated database) the combined query
+ * fails as a whole, so it falls back to counting each category separately and
+ * simply skipping the ones that are missing.
+ */
+async function countCategories(uuid) {
+  const lookup = itemClassReady();
+  try {
+    const { sql, params } = buildCategoryCounts(uuid, { lookup });
+    const [rows] = await pool.query(sql, params);
+    return rows
+      .filter((r) => Number(r.n) > 0)
+      .map((r) => ({ category: r.c, count: Number(r.n) }));
+  } catch (err) {
+    if (!isMissingTable(err)) throw err;
+  }
+
+  const categories = [];
+  for (const category of STAT_CATEGORIES) {
+    const table = tableForCategory(category);
+    try {
+      if (category === 'used') {
+        for (const groupId of USED_GROUP_IDS) {
+          const filter = usedGroupFilter(groupId, 'u', { lookup });
+          const [[{ count }]] = await pool.query(
+            `SELECT COUNT(*) AS count FROM ${table} u ${filter.join}
+             WHERE u.uuid = ? AND ${filter.where}`,
+            [uuid, ...filter.params]
+          );
+          if (count > 0) categories.push({ category: groupId, count });
+        }
+        continue;
+      }
+      const [[{ count }]] = await pool.query(
+        `SELECT COUNT(*) AS count FROM ${table} WHERE uuid = ?`,
+        [uuid]
+      );
+      if (count > 0) categories.push({ category, count });
+    } catch (err) {
+      if (!isMissingTable(err)) throw err;
+    }
+  }
+  return categories;
+}
 
 apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
   try {
@@ -244,17 +268,22 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
 
     // Virtual `used_*` categories are filtered views of player_stats_used.
     const table = isUsedGroupCategory ? tableForCategory('used') : tableForCategory(category);
-    const predicate = isUsedGroupCategory ? usedGroupPredicate(category, 'u') : null;
-    const extraWhere = predicate ? ` AND (${predicate.sql})` : '';
-    const extraParams = predicate ? predicate.params : [];
+    // With the item_class lookup table the split is a join on a unique key;
+    // without it, the rule is evaluated with EXISTS subqueries per row.
+    const filter = isUsedGroupCategory
+      ? usedGroupFilter(category, 'u', { lookup: itemClassReady() })
+      : null;
+    const extraWhere = filter ? ` AND ${filter.where}` : '';
+    const extraParams = filter ? filter.params : [];
     const sortKey = req.query.sort === 'key' ? 'key' : 'value';
     const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
     const offset = (page - 1) * pageSize;
 
-    // A virtual category needs 'u' as the alias so the predicate can reference it.
-    const from = isUsedGroupCategory ? `${table} u` : table;
+    // A virtual category needs 'u' as the alias so the filter can reference it.
+    const from = isUsedGroupCategory ? `${table} u ${filter.join}` : table;
+    const uuidExpr = isUsedGroupCategory ? 'u.uuid' : 'uuid';
     const keyExpr = isUsedGroupCategory ? 'u.stat_key' : 'stat_key';
     const valExpr = isUsedGroupCategory ? 'u.stat_value' : 'stat_value';
     const orderExpr = sortKey === 'key' ? keyExpr : valExpr;
@@ -263,12 +292,12 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
     let rows = [];
     try {
       const [[countRow]] = await pool.query(
-        `SELECT COUNT(*) AS total FROM ${from} WHERE uuid = ?${extraWhere}`,
+        `SELECT COUNT(*) AS total FROM ${from} WHERE ${uuidExpr} = ?${extraWhere}`,
         [player.uuid, ...extraParams]
       );
       const [result] = await pool.query(
         `SELECT ${keyExpr} AS stat_key, ${valExpr} AS stat_value FROM ${from}
-         WHERE uuid = ?${extraWhere}
+         WHERE ${uuidExpr} = ?${extraWhere}
          ORDER BY ${orderExpr} ${dir}
          LIMIT ? OFFSET ?`,
         [player.uuid, ...extraParams, pageSize, offset]
