@@ -40,8 +40,14 @@ export const config = {
   },
 
   skins: {
-    // When a head is missing from disk, fetch it once from mc-heads.net and cache
-    // it. Set FETCH_HEADS_ON_DEMAND=0 to disable all outbound requests.
+    // When a head is missing from disk, fetch it once and cache it. Set
+    // FETCH_HEADS_ON_DEMAND=0 to disable all outbound requests.
     fetchOnDemand: process.env.FETCH_HEADS_ON_DEMAND !== '0',
+    // Bedrock/Floodgate players only have a skin if Geyser converted one when
+    // they joined. Geyser flags a stored default Steve/Alex as `is_steve` and
+    // cannot tell it apart from a failed conversion, so by default we treat it
+    // as "no skin" and show the placeholder. Set BEDROCK_ALLOW_DEFAULT_SKINS=1
+    // to cache and show the default head instead.
+    bedrockAllowDefault: process.env.BEDROCK_ALLOW_DEFAULT_SKINS === '1',
   },
 };

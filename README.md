@@ -78,7 +78,8 @@ brand-new database (or use `npm run db:reset` for a scratch database).
 | `SESSION_TTL_HOURS` | Admin session lifetime (default `12`) |
 | `COOKIE_SECURE` | Set to `1` when serving over HTTPS |
 | `SITE_TITLE` / `SITE_LOGO_URL` | Branding |
-| `FETCH_HEADS_ON_DEMAND` | Set to `0` to disable fetching missing heads from mc-heads.net at request time (default: enabled) |
+| `FETCH_HEADS_ON_DEMAND` | Set to `0` to disable fetching missing heads at request time (default: enabled) |
+| `BEDROCK_ALLOW_DEFAULT_SKINS` | Set to `1` to cache a Bedrock player's default Steve/Alex skin when no real one is available (default: show the placeholder) |
 | `PLAYER_SKINS_DIR` | Override the head-image folder (default: `./player_skins`) |
 | `DATA_DIR` | *Dev only.* Folder with sample data for `npm run db:seed` |
 
@@ -93,11 +94,38 @@ Missing images fall back to a built-in placeholder. Heads are also fetched
 `player_skins/`. To fetch everything up front:
 
 ```bash
-npm run fetch-heads            # only missing heads
-npm run fetch-heads -- --force # re-download all
+npm run fetch-heads                    # only missing heads
+npm run fetch-heads -- --force         # re-download all
+npm run fetch-heads -- --allow-default # cache Bedrock default skins too
 ```
 
-Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from contacting mc-heads.net;
+Java names are resolved through [mc-heads.net](https://mc-heads.net).
+
+#### Bedrock / Floodgate skins (important limitations)
+
+Bedrock has no username → skin lookup like Java, and services that claim to
+provide one (e.g. mcprofile.io) are unreliable. On a Geyser + Floodgate server,
+Geyser **converts and uploads** a Bedrock player's skin to Mojang *when they
+join*, via the [GeyserMC Global API](https://geysermc.org/wiki/api/api.geysermc.org/global-api).
+The only retrievable copy is that stored Java skin:
+
+```
+GET https://api.geysermc.org/v2/skin/{xuid}     # {} when nothing is stored
+```
+
+Consequences:
+
+- A Bedrock head is only available if Geyser successfully converted a skin at
+  some point in the past. Players who never triggered a successful upload get
+  no head (the placeholder is shown).
+- Geyser flags a stored default Steve/Alex texture as `is_steve`, which cannot
+  be distinguished from a failed conversion. These are treated as "no skin" by
+  default; set `BEDROCK_ALLOW_DEFAULT_SKINS=1` to display them anyway.
+- The XUID is derived from the player's Floodgate UUID (the 12-hex-digit suffix
+  prefixed with `9`), so no rate-limited gamertag lookup is needed. See
+  `src/skins.js`.
+
+Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from making outbound requests;
 new players then show the placeholder until `npm run fetch-heads` is run.
 
 ### Local development with sample data

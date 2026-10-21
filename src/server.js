@@ -6,6 +6,7 @@ import { config } from './config.js';
 import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
 import { ensureAppTables } from './ensureTables.js';
+import { isBedrockName, fetchBedrockHead } from './skins.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -27,14 +28,36 @@ app.use(
   })
 );
 
-// On-demand head fetch: if a head isn't cached on disk, fetch it once from
-// mc-heads.net and write it to the skins folder. Disable with
-// FETCH_HEADS_ON_DEMAND=0. The name is validated and only ever used as a URL
-// path segment, so it cannot escape the skins directory or hit another host.
+// On-demand head fetch: if a head isn't cached on disk, fetch it once and write
+// it to the skins folder. Disable with FETCH_HEADS_ON_DEMAND=0. The name is
+// validated and only ever used as a URL path segment, so it cannot escape the
+// skins directory or hit another host.
+//
+// Java players come from mc-heads.net. Bedrock/Floodgate players (leading dot)
+// come from the GeyserMC Global API, and only if Geyser stored a converted skin
+// for them; see src/skins.js.
 const HEAD_FILE_RE = /^(.+)_head\.png$/;
 const HEAD_NAME_RE = /^[A-Za-z0-9_.\- ]{1,32}$/;
 const headsInFlight = new Set();
 const MAX_HEAD_BYTES = 512 * 1024;
+
+async function fetchJavaHeadPng(name) {
+  const response = await fetch(`https://mc-heads.net/head/${encodeURIComponent(name)}/64`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) return null;
+  const buf = Buffer.from(await response.arrayBuffer());
+  if (buf.length === 0 || buf.length > MAX_HEAD_BYTES) return null;
+  return buf;
+}
+
+async function fetchHeadPng({ name, uuid }) {
+  if (isBedrockName(name)) {
+    const head = await fetchBedrockHead(uuid, { allowDefault: config.skins.bedrockAllowDefault });
+    return head ? head.headPng : null;
+  }
+  return fetchJavaHeadPng(name);
+}
 
 app.get('/skins/:file', async (req, res, next) => {
   if (!config.skins.fetchOnDemand) return next();
@@ -47,14 +70,10 @@ app.get('/skins/:file', async (req, res, next) => {
   try {
     // Only known players are looked up: this keeps arbitrary names from being
     // sent to the third-party API (and stops the cache from being filled).
-    const [known] = await pool.query('SELECT 1 FROM players WHERE name = ? LIMIT 1', [name]);
+    const [known] = await pool.query('SELECT uuid FROM players WHERE name = ? LIMIT 1', [name]);
     if (known.length === 0) return next();
-    const response = await fetch(`https://mc-heads.net/head/${encodeURIComponent(name)}/64`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return next();
-    const buf = Buffer.from(await response.arrayBuffer());
-    if (buf.length === 0 || buf.length > MAX_HEAD_BYTES) return next();
+    const buf = await fetchHeadPng({ name, uuid: known[0].uuid });
+    if (!buf) return next(); // no real skin -> 404 -> frontend placeholder
     await fsp.writeFile(path.join(config.paths.playerSkins, `${name}_head.png`), buf);
     res.set('Cache-Control', 'public, max-age=3600');
     res.type('png').send(buf);
