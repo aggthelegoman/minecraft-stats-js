@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS custom_leaderboards (
 -- tables hold one row per player per item, so probing them directly gets
 -- slower as the server grows.
 --
+--   cls     the effective classification: block / tool / other
+--   source  who set it: 'auto' (the mined/broken rule) or 'manual' (an admin,
+--           from the admin console)
+--   pinned  1 = "do not auto-classify": the automatic rule leaves this item
+--           alone, so the admin's choice survives every rebuild.
+--           0 = the automatic rule may reclassify this item, even if an admin
+--           has classified it by hand.
+--
 -- IMPORTANT: stat_key must use the same collation as
 -- player_stats_used.stat_key, otherwise the join fails with
 -- "Illegal mix of collations" (error 1267). The app creates this table using
@@ -190,6 +198,8 @@ CREATE TABLE IF NOT EXISTS custom_leaderboards (
 CREATE TABLE IF NOT EXISTS item_class (
   stat_key   VARCHAR(160) NOT NULL,
   cls        VARCHAR(16)  NOT NULL,
+  source     ENUM('auto','manual') NOT NULL DEFAULT 'auto',
+  pinned     TINYINT(1)   NOT NULL DEFAULT 0,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (stat_key),
   KEY idx_item_class_cls (cls)

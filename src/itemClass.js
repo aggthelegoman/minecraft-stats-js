@@ -77,6 +77,16 @@ async function sourceCollation() {
 
 /**
  * Create the lookup table if it does not exist. Safe to call repeatedly.
+ *
+ * The table carries two extra columns beyond the classification itself:
+ *
+ *   source  'auto'   - the classification was derived from mined/broken
+ *           'manual' - an admin set it from the admin console
+ *   pinned  1        - "do not auto-classify": the automatic rule must leave
+ *           this item alone, so the admin's choice survives every rebuild.
+ *           0        - the automatic rule may (re)classify this item, even if
+ *                      an admin has classified it by hand.
+ *
  * @returns {Promise<boolean>} true when the table is present afterwards
  */
 export async function ensureItemClassTable() {
@@ -87,11 +97,14 @@ export async function ensureItemClassTable() {
       `CREATE TABLE IF NOT EXISTS ${ITEM_CLASS_TABLE} (
          stat_key   VARCHAR(160) NOT NULL,
          cls        VARCHAR(16)  NOT NULL,
+         source     ENUM('auto','manual') NOT NULL DEFAULT 'auto',
+         pinned     TINYINT(1)   NOT NULL DEFAULT 0,
          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
          PRIMARY KEY (stat_key),
          KEY idx_item_class_cls (cls)
        ) ENGINE=InnoDB DEFAULT CHARSET=${cs} COLLATE=${co}`
     );
+    await migrateItemClassTable();
     ready = true;
     return true;
   } catch (err) {
@@ -102,11 +115,43 @@ export async function ensureItemClassTable() {
 }
 
 /**
+ * Add the `source` and `pinned` columns to a table created by an earlier
+ * version of the app. Doing it here (rather than in schema.sql only) means an
+ * existing database is upgraded the first time the new code runs.
+ */
+async function migrateItemClassTable() {
+  const [cols] = await pool.query(
+    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+    [ITEM_CLASS_TABLE]
+  );
+  const have = new Set(cols.map((c) => c.COLUMN_NAME));
+  const want = [
+    { name: 'source', ddl: `ADD COLUMN source ENUM('auto','manual') NOT NULL DEFAULT 'auto' AFTER cls` },
+    { name: 'pinned', ddl: `ADD COLUMN pinned TINYINT(1) NOT NULL DEFAULT 0 AFTER source` },
+  ];
+  for (const col of want) {
+    if (have.has(col.name)) continue;
+    await pool.query(`ALTER TABLE ${ITEM_CLASS_TABLE} ${col.ddl}`);
+    console.log(`  item_class: added column "${col.name}"`);
+  }
+}
+
+/**
  * Recompute the whole lookup table.
  *
  * The rebuild deletes and re-inserts every row inside a transaction, so
  * readers either see the old table or the new one, never a half-filled one.
  * That also drops rows for items that are no longer used by anybody.
+ *
+ * Two rules decide what happens to a row that already exists:
+ *
+ *   * `pinned = 1` ("do not auto-classify") - the row is left exactly as the
+ *     admin set it. The automatic rule does not touch it, ever.
+ *   * `pinned = 0` - the automatic rule wins. This includes rows an admin
+ *     classified by hand: if not pinned, the auto rule will recompute from
+ *     mined/broken and will revert manual changes back to `other` if there
+ *     is no evidence.
  *
  * @returns {Promise<{rows: number, ms: number}>}
  */
@@ -122,12 +167,26 @@ export async function rebuildItemClass() {
     const started = Date.now();
     try {
       await conn.beginTransaction();
+      // Keep only pinned rows
+      const [kept] = await conn.query(
+        `SELECT stat_key, cls, source, pinned FROM ${ITEM_CLASS_TABLE} WHERE pinned = 1`
+      );
       await conn.query(`DELETE FROM ${ITEM_CLASS_TABLE}`);
       const [res] = await conn.query(
-        `INSERT INTO ${ITEM_CLASS_TABLE} (stat_key, cls)
-         SELECT u.stat_key, ${itemClassExpression('u.stat_key')}
+        `INSERT INTO ${ITEM_CLASS_TABLE} (stat_key, cls, source, pinned)
+         SELECT u.stat_key, ${itemClassExpression('u.stat_key')}, 'auto', 0
            FROM (SELECT DISTINCT stat_key FROM player_stats_used) u`
       );
+      if (kept.length) {
+        // Re-apply the pinned rows on top of the freshly computed ones.
+        const placeholders = kept.map(() => '(?, ?, ?, 1)').join(', ');
+        await conn.query(
+          `INSERT INTO ${ITEM_CLASS_TABLE} (stat_key, cls, source, pinned)
+           VALUES ${placeholders}
+           ON DUPLICATE KEY UPDATE cls = VALUES(cls), source = VALUES(source), pinned = 1`,
+          kept.flatMap((r) => [r.stat_key, r.cls, r.source])
+        );
+      }
       await conn.commit();
       const ms = Date.now() - started;
       const rows = res.affectedRows;

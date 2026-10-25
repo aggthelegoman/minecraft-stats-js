@@ -80,8 +80,28 @@ function headImg(name, size = 24) {
   return img;
 }
 
+let _mergedSet = null;
+async function loadMergedSet() {
+  if (_mergedSet) return _mergedSet;
+  try {
+    const d = await api('/merges/summary');
+    _mergedSet = new Set((d.merged || []).map(m => m.primary));
+  } catch {
+    _mergedSet = new Set();
+  }
+  return _mergedSet;
+}
+
 function playerLink(name) {
-  return h('a', { href: `#/player/${encodeURIComponent(name)}` }, name);
+  const a = h('a', { href: `#/player/${encodeURIComponent(name)}` }, name);
+  a.dataset.playerName = name;
+  loadMergedSet().then((set) => {
+    if (set && set.has(name)) {
+      a.textContent = name;
+      a.append(' ', h('img', { src: '/assets/merge.svg', alt: 'merged', style: 'width:1em;height:1em;vertical-align:middle' }));
+    }
+  });
+  return a;
 }
 
 function clearApp() {
@@ -164,6 +184,7 @@ function setNav(active) {
 }
 
 async function route() {
+  loadMergedSet();
   const { parts, query } = parseHash();
   const app = clearApp();
   try {
@@ -360,12 +381,55 @@ async function renderPlayers(app, query) {
 
 async function renderPlayer(app, name, query) {
   setNav('players');
-  const data = await api(`/players/${encodeURIComponent(name)}`);
+  await loadMergedSet();
+  
+  let mergedInfo = null;
+  try {
+    const m = await api('/merges/summary');
+    mergedInfo = (m.merged || []).find(x => x.primary === name || x.members?.includes(name));
+  } catch {}
+  const isPrimaryMerged = mergedInfo && mergedInfo.primary === name;
+  const primary = isPrimaryMerged ? mergedInfo.primary : name;
+  const members = isPrimaryMerged ? (mergedInfo.members || []) : [];
+  const allAccounts = [primary, ...members];
+  
+  // Get selected accounts from query or default to all
+  let selected = query.sel ? query.sel.split(',').filter(Boolean) : allAccounts;
+  if (selected.length === 0) selected = allAccounts;
+  
+  // For API call, if showing subset of merged accounts
+  let endpoint;
+  if (isPrimaryMerged && selected.length < allAccounts.length) {
+    // Fetch each selected account and merge client-side? Or use first selected with merge=0 and sum others
+    // Easier: fetch primary with merge considering selected
+    endpoint = `/players/${encodeURIComponent(selected[0])}?merge=0`;
+  } else if (isPrimaryMerged && selected.length === allAccounts.length) {
+    endpoint = `/players/${encodeURIComponent(primary)}`;
+  } else {
+    endpoint = `/players/${encodeURIComponent(name)}`;
+  }
+  
+  const data = await api(endpoint);
   const p = data.player;
+  
+  // If multiple accounts selected and not all, we need to aggregate
+  if (isPrimaryMerged && selected.length > 1 && selected.length < allAccounts.length) {
+    const results = await Promise.all(selected.map(a => api(`/players/${encodeURIComponent(a)}?merge=0`)));
+    // Aggregate categories
+    const catMap = new Map();
+    for (const r of results) {
+      for (const c of r.categories || []) {
+        catMap.set(c.category, (catMap.get(c.category) || 0) + Number(c.count || 0));
+      }
+    }
+    data.categories = Array.from(catMap.entries()).map(([category, count]) => ({ category, count }));
+    data.achievements = { count: results.reduce((s,r)=>s+Number(r.achievements?.count||0),0), recent: results[0]?.achievements?.recent || [] };
+    data.features = { count: results.reduce((s,r)=>s+Number(r.features?.count||0),0) };
+  } else if (isPrimaryMerged && selected.length === 1 && selected[0] !== primary) {
+    // viewing just member
+  }
 
   const categories = data.categories.map((c) => c.category);
-  // "advancements" is a pseudo-tab: it lives alongside the stat categories but
-  // pulls from player_advancements rather than player_stats_*.
   const tabs = [...categories, 'advancements'];
   const activeTab = query.tab && tabs.includes(query.tab) ? query.tab : tabs[0];
 
@@ -378,12 +442,34 @@ async function renderPlayer(app, name, query) {
     )
   );
 
+  const merged = isPrimaryMerged;
+
   const header = h('div', { class: 'player-header' },
     headImg(p.name, 64),
     h('div', {},
-      h('h1', {}, p.name),
+      h('h1', {}, merged ? [p.name, ' ', h('img', { src: '/assets/merge.svg', alt: 'merged', style: 'width:1em;height:1em;vertical-align:middle' })] : p.name),
       h('p', { class: 'muted' },
-        `First tracked ${p.first_seen || '—'} · Last synced ${p.last_seen || '—'}`)
+        `First tracked ${p.first_seen || '—'} · Last synced ${p.last_seen || '—'}`
+      ),
+      isPrimaryMerged ? h('div', { style: 'margin-top:0.75rem' },
+        h('div', { class: 'muted', style: 'margin-bottom:0.4rem' }, 'Include accounts:'),
+        h('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
+          allAccounts.map(acc => {
+            const cb = h('label', { style: 'display:flex;align-items:center;gap:0.4rem;cursor:pointer' },
+              h('input', { type: 'checkbox', checked: selected.includes(acc), onchange: (e) => {
+                const newSel = allAccounts.filter(a => {
+                  if (a === acc) return e.target.checked;
+                  return selected.includes(a);
+                });
+                if (newSel.length === 0) { e.target.checked = true; return; }
+                setQuery({ sel: newSel.join(','), page: '1' });
+              }}),
+              acc
+            );
+            return cb;
+          })
+        )
+      ) : null
     )
   );
 
@@ -534,6 +620,21 @@ const CATEGORY_LABELS = {
   used_blocks: 'Blocks Placed',
   used_tools: 'Tools & Gear',
   used_other: 'Other Items Used',
+  mined: 'Mined',
+  used: 'Used',
+  broken: 'Broken',
+  crafted: 'Crafted',
+  dropped: 'Dropped',
+  picked_up: 'Picked up',
+  killed: 'Killed',
+  killed_by: 'Killed by',
+  custom: 'Custom',
+  custom_time_played: 'Time',
+  custom_travel: 'Travel',
+  custom_combat: 'Combat',
+  custom_interaction: 'Interaction',
+  custom_other: 'Other',
+  advancements: 'Advancements',
 };
 
 const KIND_LABELS = {

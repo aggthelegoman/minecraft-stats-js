@@ -34,6 +34,23 @@ function slugify(text) {
     .slice(0, 64);
 }
 
+function prettifyId(id) {
+  if (!id) return '—';
+  const idx = id.indexOf(':');
+  const ns = idx === -1 ? 'minecraft' : id.slice(0, idx);
+  const p = idx === -1 ? id : id.slice(idx + 1);
+  const human = (s) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const segs = p.split('/').filter(Boolean);
+  let label;
+  if (segs.length > 1) label = `${human(segs[0])}: ${human(segs[segs.length - 1])}`;
+  else label = human(segs[0] || id);
+  return ns === 'minecraft' ? label : `${label} · ${ns}`;
+}
+
+function formatNumber(n) {
+  return Number(n || 0).toLocaleString();
+}
+
 async function api(path, options = {}) {
   const res = await fetch(API + path, {
     method: options.method || 'GET',
@@ -151,7 +168,470 @@ async function loadCustom(container) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// item classification view
+// ---------------------------------------------------------------------------
+
+const CLASS_LABELS = { block: 'Block', tool: 'Tool', other: 'Other' };
+
+const ITEM_COLUMNS = [
+  { key: 'item', label: 'Item', sort: 'item' },
+  { key: 'cls', label: 'Class', sort: 'class' },
+  { key: 'auto', label: 'Auto categorized', sort: 'auto' },
+  { key: 'source', label: 'Classified by', sort: 'source' },
+  { key: 'uses', label: 'Uses', sort: 'uses', numeric: true },
+  { key: 'players', label: 'Players', sort: 'players', numeric: true },
+];
+
+// ---------------------------------------------------------------------------
+// player merges view
+// ---------------------------------------------------------------------------
+
+function renderMergesView(container) {
+  const settingsEl = h('div', {});
+  const autoBtn = h('button', { class: 'btn primary', type: 'button' }, 'Apply auto-merges now');
+  const candidatesEl = h('div', {});
+  const manualEl = h('div', {});
+  const mergesEl = h('div', {});
+  const statusEl = h('div', { class: 'error', style: 'display:none' });
+
+  container.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Auto-merge settings')),
+      h('div', { class: 'card-body' }, settingsEl, h('div', { class: 'admin-actions' }, autoBtn))),
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Auto-detected matches (Java name ↔ Floodgate .name)')),
+      h('div', { class: 'card-body' }, candidatesEl)),
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Manual merge')),
+      h('div', { class: 'card-body' }, manualEl)),
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Current merges')),
+      h('div', { class: 'card-body' }, mergesEl)),
+    statusEl
+  );
+
+  function showError(msg) {
+    statusEl.textContent = msg;
+    statusEl.style.display = msg ? 'block' : 'none';
+  }
+
+  let data = { settings: { auto_merge: false }, merges: [], candidates: [], players: [] };
+  const autoToggle = h('label', { class: 'check' }, h('input', { type: 'checkbox' }), ' Enable automatic merging of Java and Bedrock players with the same name (ignoring the leading "." from Floodgate)');
+
+  settingsEl.replaceChildren(autoToggle);
+
+  async function load() {
+    showError('');
+    try {
+      data = await api('/merges');
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    autoToggle.querySelector('input').checked = Boolean(data.settings.auto_merge);
+    autoToggle.querySelector('input').onchange = async () => {
+      try {
+        await api('/merges/settings', { method: 'POST', body: { auto_merge: autoToggle.querySelector('input').checked } });
+      } catch (err) {
+        showError(err.message);
+      }
+    };
+
+    // candidates
+    if (!data.candidates.length) {
+      candidatesEl.replaceChildren(h('p', { class: 'muted' }, 'No matching Java/Bedrock pairs found.'));
+    } else {
+      const rows = data.candidates.map((c) => h('tr', {},
+        h('td', {}, c.java_name),
+        h('td', {}, c.bedrock_name),
+        h('td', {}, h('button', { class: 'btn', type: 'button', onclick: async () => {
+          try {
+            await api('/merges', { method: 'POST', body: { primary_uuid: c.java_uuid, member_uuid: c.bedrock_uuid } });
+            load();
+          } catch (err) { showError(err.message); }
+        } }, 'Merge Java → Bedrock')))
+      );
+      candidatesEl.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Java player'), h('th', {}, 'Bedrock player'), h('th', {}, 'Action'))),
+        h('tbody', {}, rows))));
+    }
+
+    // manual
+    const primarySel = h('select');
+    const memberSel = h('select');
+    primarySel.append(h('option', { value: '' }, 'Select primary account'));
+    memberSel.append(h('option', { value: '' }, 'Select account to merge'));
+    for (const p of data.players) {
+      primarySel.append(h('option', { value: p.uuid }, p.name));
+      memberSel.append(h('option', { value: p.uuid }, p.name));
+    }
+    manualEl.replaceChildren(
+      h('div', { class: 'admin-grid' },
+        h('div', { class: 'field' }, h('label', {}, 'Primary account (keep stats under)')), 
+        primarySel,
+        h('div', { class: 'field' }, h('label', {}, 'Account to merge (will be combined)')), 
+        memberSel),
+      h('div', { class: 'admin-actions' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
+        if (!primarySel.value || !memberSel.value) return;
+        try {
+          await api('/merges', { method: 'POST', body: { primary_uuid: primarySel.value, member_uuid: memberSel.value } });
+          load();
+        } catch (err) { showError(err.message); }
+      } }, 'Merge accounts'))
+    );
+
+    // current merges
+    if (!data.merges.length) {
+      mergesEl.replaceChildren(h('p', { class: 'muted' }, 'No merged accounts.'));
+    } else {
+      const mrows = data.merges.map((m) => h('tr', {},
+        h('td', {}, m.primary_name || m.primary_uuid),
+        h('td', {}, m.member_name || m.member_uuid),
+        h('td', {}, m.source),
+        h('td', {}, h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+          try {
+            await api(`/merges/${encodeURIComponent(m.member_uuid)}`, { method: 'DELETE' });
+            load();
+          } catch (err) { showError(err.message); }
+        } }, 'Unmerge'))
+      ));
+      mergesEl.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Primary'), h('th', {}, 'Merged member'), h('th', {}, 'Source'), h('th', {}, 'Action'))),
+        h('tbody', {}, mrows))));
+    }
+  }
+
+  autoBtn.addEventListener('click', async () => {
+    showError('');
+    try {
+      const res = await api('/merges/auto', { method: 'POST' });
+      alert(`Merged ${res.merged} account(s)`);
+      load();
+    } catch (err) { showError(err.message); }
+  });
+
+  load();
+}
+
+function renderItemsView(container) {
+  const state = {
+    filter: 'all',
+    q: '',
+    sort: 'uses',
+    dir: 'desc',
+    page: 1,
+    pageSize: 50,
+    selected: new Set(),
+  };
+
+  const filterSel = h('select', { id: 'item-filter' },
+    h('option', { value: 'all' }, 'All items'),
+    h('optgroup', { label: 'Needs attention' },
+      h('option', { value: 'needs_review' }, 'Not auto-classified (needs review)'),
+      h('option', { value: 'no_evidence' }, 'No mined/broken evidence'),
+      h('option', { value: 'manual_unpinned' }, 'Manual (not pinned) — can revert on rebuild')),
+    h('optgroup', { label: 'By evidence' },
+      h('option', { value: 'has_evidence' }, 'Has mined/broken evidence')),
+    h('optgroup', { label: 'By class' },
+      h('option', { value: 'block' }, 'Classified as block'),
+      h('option', { value: 'tool' }, 'Classified as tool'),
+      h('option', { value: 'other' }, 'Classified as other'),
+      h('option', { value: 'other_auto' }, 'Other (auto-classified)'),
+      h('option', { value: 'other_manual' }, 'Other (manually classified)')),
+    h('optgroup', { label: 'By source / lock' },
+      h('option', { value: 'auto' }, 'Classified by auto rule'),
+      h('option', { value: 'manual' }, 'Classified by an admin'),
+      h('option', { value: 'pinned' }, 'Do not auto-classify (pinned)'),
+      h('option', { value: 'unpinned' }, 'Not pinned')));
+  const searchI = h('input', { type: 'search', id: 'item-search', placeholder: 'Search item id…' });
+  const sizeSel = h('select', { id: 'item-size' },
+    [25, 50, 100, 200].map((n) => h('option', { value: String(n) }, `${n} / page`)));
+  sizeSel.value = '50';
+
+  const summaryEl = h('div', { class: 'muted' });
+  const statusEl = h('div', { class: 'error', style: 'display:none' });
+  const tableEl = h('div', { class: 'table-wrap' });
+  const pagerEl = h('div', { class: 'pagination' });
+
+  const selCountEl = h('span', { class: 'muted' });
+  const pinClassified = h('input', { type: 'checkbox', id: 'pin-classified' });
+  const classBtns = ['block', 'tool', 'other'].map((cls) =>
+    h('button', { class: 'btn', type: 'button', onclick: () => classifySelected(cls) },
+      `Classify as ${CLASS_LABELS[cls]}`));
+  const pinBtn = h('button', { class: 'btn', type: 'button', onclick: () => pinSelected(true) },
+    'Do not auto-classify');
+  const unpinBtn = h('button', { class: 'btn', type: 'button', onclick: () => pinSelected(false) },
+    'Allow auto-classify');
+
+  const bulkBar = h('div', { class: 'item-bulk' },
+    h('span', { class: 'strong' }, 'Selected:'), selCountEl,
+    h('span', { class: 'item-bulk-actions' }, ...classBtns),
+    h('span', { class: 'item-bulk-actions' }, pinBtn, unpinBtn),
+    h('label', { class: 'check' }, pinClassified, ' also do not auto-classify the items I classify'));
+
+  const noteEl = h('p', { class: 'hint item-note' },
+    'The automatic rule (item appears in “mined” → block, in “broken” → tool, ' +
+    'otherwise other) runs again on every rebuild, about every 5 minutes. A manual ' +
+    'classification therefore only sticks permanently for items that are pinned with ' +
+    '“Do not auto-classify” — for everything else the automatic rule keeps operating, ' +
+    'exactly as intended.');
+
+  const toolbar = h('div', { class: 'toolbar' },
+    h('div', { class: 'field' }, h('label', {}, 'View'), filterSel),
+    h('div', { class: 'field' }, h('label', {}, 'Search'), searchI),
+    h('div', { class: 'field' }, h('label', {}, 'Rows'), sizeSel));
+
+  container.replaceChildren(
+    toolbar,
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', {}, 'Items in the “used” table'),
+        h('div', { class: 'card-sub' }, summaryEl)),
+      h('div', { class: 'card-body' }, bulkBar, noteEl),
+      statusEl,
+      tableEl,
+      pagerEl));
+
+  // -- data loading ---------------------------------------------------------
+
+  function showError(msg) {
+    statusEl.textContent = msg;
+    statusEl.style.display = msg ? 'block' : 'none';
+  }
+
+  function selectedKeys() {
+    return Array.from(state.selected);
+  }
+
+  function updateSelCount() {
+    selCountEl.textContent = state.selected.size
+      ? `${state.selected.size} item${state.selected.size === 1 ? '' : 's'}`
+      : 'nothing';
+    const disabled = state.selected.size === 0;
+    [...classBtns, pinBtn, unpinBtn].forEach((b) => { b.disabled = disabled; });
+  }
+
+  async function classifySelected(cls) {
+    const items = selectedKeys();
+    if (!items.length) return;
+    showError('');
+    try {
+      await api('/items/classify', {
+        method: 'POST',
+        body: { items, cls, pin: pinClassified.checked },
+      });
+      state.selected.clear();
+      updateSelCount();
+      await load();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function pinSelected(pinned) {
+    const items = selectedKeys();
+    if (!items.length) return;
+    showError('');
+    try {
+      await api('/items/pin', { method: 'POST', body: { items, pinned } });
+      state.selected.clear();
+      updateSelCount();
+      await load();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function togglePin(key, pinned) {
+    showError('');
+    try {
+      await api('/items/pin', { method: 'POST', body: { items: [key], pinned } });
+      await load();
+    } catch (err) {
+      showError(err.message);
+      await load();
+    }
+  }
+
+  function sortHeader(col) {
+    const sorted = state.sort === col.sort;
+    const th = h('th', {
+      class: ['sortable', col.numeric ? 'num' : '', sorted ? 'sorted' : ''].filter(Boolean).join(' '),
+    }, col.label, sorted ? h('span', { class: 'arrow' }, state.dir === 'asc' ? '▲' : '▼') : null);
+    th.addEventListener('click', () => {
+      const nextDir = sorted ? (state.dir === 'asc' ? 'desc' : 'asc') : (col.numeric ? 'desc' : 'asc');
+      state.sort = col.sort;
+      state.dir = nextDir;
+      state.page = 1;
+      load();
+    });
+    return th;
+  }
+
+  function renderRows(rows) {
+    const headCheck = h('input', { type: 'checkbox', title: 'Select every row on this page' });
+    const pageKeys = rows.map((r) => r.stat_key);
+    const allSelected = pageKeys.length > 0 && pageKeys.every((k) => state.selected.has(k));
+    headCheck.checked = allSelected;
+    headCheck.addEventListener('change', () => {
+      if (headCheck.checked) pageKeys.forEach((k) => state.selected.add(k));
+      else pageKeys.forEach((k) => state.selected.delete(k));
+      updateSelCount();
+      renderRows(rows);
+    });
+
+    const thead = h('thead', {},
+      h('tr', {},
+        h('th', { class: 'rank' }, headCheck),
+        ...ITEM_COLUMNS.map(sortHeader),
+        h('th', {}, 'Do not auto-classify')));
+
+    const tbody = h('tbody');
+    if (!rows.length) {
+      tbody.append(h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'No items match this view.')));
+    }
+    for (const r of rows) {
+      const sel = h('input', { type: 'checkbox' });
+      sel.checked = state.selected.has(r.stat_key);
+      sel.addEventListener('change', () => {
+        if (sel.checked) state.selected.add(r.stat_key);
+        else state.selected.delete(r.stat_key);
+        updateSelCount();
+      });
+
+      const pinBox = h('input', { type: 'checkbox', title: 'Keep the automatic rule away from this item' });
+      pinBox.checked = r.pinned;
+      pinBox.addEventListener('change', () => togglePin(r.stat_key, pinBox.checked));
+
+      tbody.append(h('tr', {},
+        h('td', { class: 'rank' }, sel),
+        h('td', {}, h('span', { class: 'mono' }, prettifyId(r.stat_key)),
+          h('div', { class: 'muted mono item-key' }, r.stat_key)),
+        h('td', {}, r.cls
+          ? h('span', { class: `badge cls-${r.cls}` }, CLASS_LABELS[r.cls] || r.cls)
+          : h('span', { class: 'muted' }, '—')),
+        h('td', {}, r.auto_categorized
+          ? h('span', { class: 'badge badge-yes' }, 'Yes')
+          : h('span', { class: 'badge badge-no' }, 'No')),
+        h('td', {}, r.source === 'manual'
+          ? h('span', { class: 'badge badge-manual' }, 'Admin')
+          : h('span', { class: 'badge badge-auto' }, 'Auto')),
+        h('td', { class: 'num' }, formatNumber(r.uses)),
+        h('td', { class: 'num' }, formatNumber(r.players)),
+        h('td', { class: 'rank' }, pinBox)));
+    }
+
+    tableEl.replaceChildren(h('table', { class: 'data' }, thead, tbody));
+  }
+
+  function renderPager(data) {
+    const prev = h('button', { type: 'button' }, '‹ Prev');
+    const next = h('button', { type: 'button' }, 'Next ›');
+    prev.disabled = data.page <= 1;
+    next.disabled = data.page >= data.totalPages;
+    prev.addEventListener('click', () => { state.page = data.page - 1; load(); });
+    next.addEventListener('click', () => { state.page = data.page + 1; load(); });
+
+    pagerEl.replaceChildren(
+      prev,
+      h('span', {}, `Page ${data.page} of ${data.totalPages} · ${formatNumber(data.total)} item${data.total === 1 ? '' : 's'}`),
+      next);
+  }
+
+  async function load() {
+    showError('');
+    const params = new URLSearchParams({
+      filter: state.filter,
+      q: state.q,
+      sort: state.sort,
+      dir: state.dir,
+      page: String(state.page),
+      pageSize: String(state.pageSize),
+    });
+    let data;
+    try {
+      data = await api(`/items?${params}`);
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    state.page = data.page;
+    state.totalPages = data.totalPages;
+
+    const s = data.summary;
+    summaryEl.textContent =
+      `${formatNumber(s.total)} items · ${formatNumber(s.needs_review)} not auto-classified · ` +
+      `${formatNumber(s.manual)} classified by an admin · ${formatNumber(s.pinned)} pinned`;
+
+    renderRows(data.rows);
+    renderPager(data);
+    updateSelCount();
+  }
+
+  // -- events ---------------------------------------------------------------
+
+  filterSel.addEventListener('change', () => {
+    state.filter = filterSel.value;
+    state.page = 1;
+    state.selected.clear();
+    load();
+  });
+
+  let searchTimer = null;
+  searchI.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.q = searchI.value.trim();
+      state.page = 1;
+      state.selected.clear();
+      load();
+    }, 250);
+  });
+
+  sizeSel.addEventListener('change', () => {
+    state.pageSize = parseInt(sizeSel.value, 10) || 50;
+    state.page = 1;
+    load();
+  });
+
+  updateSelCount();
+  load();
+}
+
 function renderConsole() {
+  const sqlView = h('div', {});
+  const itemsView = h('div', {});
+  const mergesView = h('div', {});
+  const view = h('div', {});
+
+  const tabs = h('div', { class: 'tabs' },
+    h('button', { class: 'active', type: 'button', onclick: () => showTab('sql') }, 'SQL playground'),
+    h('button', { type: 'button', onclick: () => showTab('items') }, 'Item classification'),
+    h('button', { type: 'button', onclick: () => showTab('merges') }, 'Player merges'));
+
+  function showTab(which) {
+    [...tabs.children].forEach((btn, i) => {
+      btn.classList.toggle('active', (i === 0) === (which === 'sql') || (i === 1) === (which === 'items') || (i === 2) === (which === 'merges'));
+    });
+    view.replaceChildren(which === 'sql' ? sqlView : which === 'items' ? itemsView : mergesView);
+  }
+
+  app.replaceChildren(
+    h('div', { class: 'page-head' },
+      h('h1', {}, 'Admin console'),
+      h('p', {}, 'Run read-only SQL, manage saved leaderboards, review item classification, and merge Java/Bedrock players.')),
+    h('div', { class: 'card' }, tabs),
+    view
+  );
+
+  renderSqlView(sqlView);
+  renderItemsView(itemsView);
+  renderMergesView(mergesView);
+  showTab('sql');
+}
+
+function renderSqlView(container) {
   const editor = h('textarea', {
     class: 'sql-editor', id: 'sql', spellcheck: 'false', rows: '9',
     placeholder: 'SELECT ...',
@@ -217,7 +697,7 @@ function renderConsole() {
     saveMsg.className = 'muted';
   });
 
-  app.replaceChildren(
+  container.replaceChildren(
     h('div', { class: 'page-head' },
       h('h1', {}, 'SQL playground'),
       h('p', {}, 'Run read-only queries (writing needs an explicit opt-in), then optionally promote one into a public leaderboard.')),

@@ -10,6 +10,9 @@
   --accent: #3ba55d;          /* Minecraft-ish green */
   --accent-strong: #2f8a4c;
   --danger: #c0392b;
+  --info: #2f6fb0;
+  --info-strong: #23558a;
+  --warn: #9a6b00;
 }
 
 /* Light theme (default) */
@@ -40,6 +43,9 @@
   --row-alt: #1a1e24;
   --row-hover: #232b26;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.5);
+  --info: #6aa9e6;
+  --info-strong: #8cc0f0;
+  --warn: #e0b03c;
   color-scheme: dark;
 }
 
@@ -57,6 +63,9 @@
     --row-alt: #1a1e24;
     --row-hover: #232b26;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.5);
+    --info: #6aa9e6;
+    --info-strong: #8cc0f0;
+    --warn: #e0b03c;
     color-scheme: dark;
   }
 }
@@ -385,6 +394,42 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
 .admin-results { margin-top: 0; }
 .admin-results .card-body { padding: 14px 16px; }
 .leaderboard-card .admin-actions { margin-top: 10px; }
+
+/* ==========================================================================
+   Admin — item classification
+   ========================================================================== */
+.card-head .card-sub { margin-top: 4px; color: var(--text-muted); font-size: 0.85rem; }
+
+.item-bulk {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.item-bulk .strong { font-weight: 600; }
+.item-bulk-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.item-bulk .check { color: var(--text-muted); font-size: 0.85rem; }
+
+.item-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--border-strong);
+  background: var(--bg-subtle);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.item-key { font-size: 0.72rem; }
+
+.badge.cls-block { background: rgba(59, 165, 93, 0.16); color: var(--accent-strong); }
+.badge.cls-tool { background: rgba(47, 111, 176, 0.16); color: var(--info-strong); }
+.badge.cls-other { background: rgba(128, 134, 143, 0.18); color: var(--text-muted); }
+.badge.badge-yes { background: rgba(59, 165, 93, 0.16); color: var(--accent-strong); }
+.badge.badge-no { background: rgba(154, 107, 0, 0.16); color: var(--warn); }
+.badge.badge-auto { background: rgba(47, 111, 176, 0.16); color: var(--info-strong); }
+.badge.badge-manual { background: rgba(47, 111, 176, 0.16); color: var(--info-strong); }
+
+table.data th.rank input[type='checkbox'],
+table.data td.rank input[type='checkbox'] { cursor: pointer; accent-color: var(--accent); }
 
 /* ==========================================================================
    Advancements (filters + row detail modal)

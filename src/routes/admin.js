@@ -2,6 +2,15 @@ import express from 'express';
 import { pool } from '../db.js';
 import { config } from '../config.js';
 import {
+  getMergeSettings,
+  setAutoMerge,
+  listMerges,
+  findAutoMergeCandidates,
+  applyAutoMerges,
+  mergePlayers,
+  unmergePlayer,
+} from '../playerMerges.js';
+import {
   checkCredentials,
   issueToken,
   verifyToken,
@@ -22,6 +31,7 @@ import {
   itemClassStatus,
   ensureItemClassTable,
 } from '../itemClass.js';
+import { listItems, classifyItems, setPinned, ITEM_FILTERS, CLASS_CHOICES } from '../itemAdmin.js';
 
 export const adminRouter = express.Router();
 
@@ -161,5 +171,107 @@ adminRouter.post('/item-class/rebuild', async (_req, res, next) => {
     res.json({ rebuilt: true, rows, ms, ...itemClassStatus() });
   } catch (err) {
     res.status(500).json({ error: err.sqlMessage || err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// item classification
+// ---------------------------------------------------------------------------
+
+// Every item that appears in the `used` table, with the automatic
+// classification, who set it, and whether it is protected from the automatic
+// rule. Supports filtering, sorting, searching and pagination.
+adminRouter.get('/items', async (req, res, next) => {
+  try {
+    const data = await listItems({
+      filter: String(req.query.filter || 'all'),
+      q: String(req.query.q || '').trim(),
+      sort: String(req.query.sort || 'uses'),
+      dir: String(req.query.dir || 'desc'),
+      page: req.query.page,
+      pageSize: req.query.pageSize,
+    });
+    res.json({ ...data, filters: ITEM_FILTERS, classes: CLASS_CHOICES });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Classify items by hand. `pin` also marks them "do not auto-classify", which
+// is what makes the manual choice survive the next automatic rebuild.
+adminRouter.post('/items/classify', async (req, res, next) => {
+  try {
+    const { items, cls, pin } = req.body || {};
+    const result = await classifyItems(items, cls, { pin: Boolean(pin) });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.sqlMessage || err.message });
+  }
+});
+
+// Turn the "do not auto-classify" flag on or off.
+adminRouter.post('/items/pin', async (req, res, next) => {
+  try {
+    const { items, pinned } = req.body || {};
+    const result = await setPinned(items, Boolean(pinned));
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.sqlMessage || err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// player merges
+// ---------------------------------------------------------------------------
+
+adminRouter.get('/merges', async (_req, res, next) => {
+  try {
+    const [settings, merges, candidates, playersRes] = await Promise.all([
+      getMergeSettings(),
+      listMerges(),
+      findAutoMergeCandidates(),
+      pool.query('SELECT uuid, name FROM players ORDER BY name'),
+    ]);
+    const players = Array.isArray(playersRes[0]) ? playersRes[0] : playersRes;
+    res.json({ settings, merges, candidates, players });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/merges/settings', async (req, res, next) => {
+  try {
+    const result = await setAutoMerge(Boolean(req.body?.auto_merge));
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.post('/merges/auto', async (_req, res, next) => {
+  try {
+    const result = await applyAutoMerges();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.post('/merges', async (req, res, next) => {
+  try {
+    const { primary_uuid, member_uuid } = req.body || {};
+    const result = await mergePlayers(primary_uuid, member_uuid, 'manual');
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+adminRouter.delete('/merges/:memberUuid', async (req, res, next) => {
+  try {
+    const result = await unmergePlayer(req.params.memberUuid);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });

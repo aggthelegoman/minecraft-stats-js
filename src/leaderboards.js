@@ -203,12 +203,13 @@ export const leaderboards = [
   {
     id: 'achievements',
     title: 'Achievements Earned',
-    description: 'Count of real achievements earned per player (recipes and datapack features excluded).',
+    description: 'Count of real achievements earned per player (recipes, datapack features, and advancement roots excluded).',
     build: () => ({
       sql: `SELECT p.name AS player, COUNT(*) AS achievements
             FROM players p
             JOIN player_advancements a ON a.uuid = p.uuid
             WHERE a.kind = 'achievement' AND a.done = 1
+              AND a.advancement_id NOT LIKE '%/root'
             GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
@@ -223,11 +224,12 @@ export const leaderboards = [
     id: 'rarest-achievements',
     title: 'Achievements by popularity',
     description:
-      'How many players have each achievement. Click a column header to switch between rarest and most common.',
+      'How many players have each achievement. Click a column header to switch between rarest and most common. Advancement roots are excluded.',
     build: () => ({
       sql: `SELECT a.advancement_id AS achievement, a.namespace AS pack, COUNT(*) AS players
             FROM player_advancements a
             WHERE a.kind = 'achievement' AND a.done = 1
+              AND a.advancement_id NOT LIKE '%/root'
             GROUP BY a.advancement_id, a.namespace`,
       columns: [
         { key: 'achievement', label: 'Achievement', advancement: true },

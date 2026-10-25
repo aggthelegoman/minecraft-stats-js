@@ -46,6 +46,26 @@ const APP_TABLES = [
       UNIQUE KEY uk_custom_slug (slug)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   },
+  {
+    name: 'player_merges',
+    sql: `CREATE TABLE IF NOT EXISTS player_merges (
+      id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      primary_uuid CHAR(36)        NOT NULL,
+      member_uuid  CHAR(36)        NOT NULL,
+      source       ENUM('auto','manual') NOT NULL DEFAULT 'manual',
+      created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_player_merge_member (member_uuid),
+      KEY idx_player_merge_primary (primary_uuid)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'merge_settings',
+    sql: `CREATE TABLE IF NOT EXISTS merge_settings (
+      id    TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+      auto_merge TINYINT(1)   NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
 ];
 
 /** True when a query failed because an optional app table hasn't been created. */
