@@ -278,6 +278,12 @@ function buildLeaderboardTable(data) {
     tbody.append(tr);
   });
 
+  if (!data.rows.length) {
+    tbody.append(h('tr', {},
+      h('td', { colspan: data.columns.length + 1, class: 'empty' }, 'No rows match these filters.')
+    ));
+  }
+
   return h('table', { class: 'data' }, thead, tbody);
 }
 
@@ -301,6 +307,31 @@ function buildPagination(data) {
   return pager;
 }
 
+// Player pages and built-in leaderboards can be limited to vanilla namespaces
+// (`minecraft:`) or custom ones (mods/datapacks). The value is passed to the
+// API as `origin`; the SQL filter runs before grouping and pagination.
+const ORIGIN_CHOICES = [
+  { value: '', label: 'All content' },
+  { value: 'vanilla', label: 'Vanilla only' },
+  { value: 'custom', label: 'Custom only' },
+];
+
+function queryOrigin(query) {
+  return query.origin === 'vanilla' || query.origin === 'custom' ? query.origin : '';
+}
+
+function originField(value, onChange) {
+  return h('div', { class: 'field' },
+    h('label', {}, 'Vanilla / Custom'),
+    h('select', {
+      title: 'Filter by namespace: minecraft = vanilla, anything else = custom/modded/datapack.',
+      onchange: (e) => onChange(e.target.value),
+    }, ORIGIN_CHOICES.map((choice) =>
+      h('option', { value: choice.value, selected: choice.value === value }, choice.label)
+    ))
+  );
+}
+
 async function renderLeaderboard(app, id, query) {
   setNav('leaderboards');
   const lb = state.leaderboards.find((l) => l.id === id);
@@ -309,8 +340,11 @@ async function renderLeaderboard(app, id, query) {
     return;
   }
 
+  const origin = queryOrigin(query);
+
   const params = new URLSearchParams();
   for (const opt of lb.options || []) params.set(opt.key, query[opt.key] ?? opt.default);
+  if (origin && !lb.custom) params.set('origin', origin);
   if (query.sort) params.set('sort', query.sort);
   if (query.dir) params.set('dir', query.dir);
   params.set('page', query.page || '1');
@@ -326,6 +360,9 @@ async function renderLeaderboard(app, id, query) {
       h('option', { value: c.value, selected: c.value === data.options[opt.key] }, c.label)
     ));
     toolbar.append(h('div', { class: 'field' }, h('label', {}, opt.label), select));
+  }
+  if (data.originSupported) {
+    toolbar.append(originField(origin, (value) => setQuery({ origin: value || null, page: '1' })));
   }
 
   const selectedOption = (lb.options || []).find((o) => o.key === 'metric');
@@ -400,6 +437,8 @@ async function renderPlayer(app, name, query) {
   setNav('players');
   await loadMergedSet();
 
+  const origin = queryOrigin(query);
+
   const nameLower = name.toLowerCase();
   const mergedInfo = _mergedSummary.find(
     (x) =>
@@ -433,6 +472,7 @@ async function renderPlayer(app, name, query) {
   };
 
   const profileParams = withAccounts();
+  if (origin) profileParams.set('origin', origin);
   const data = await api(withQuery(`/players/${encodeURIComponent(primary)}`, profileParams));
   const p = data.player;
 
@@ -486,6 +526,12 @@ async function renderPlayer(app, name, query) {
     )
   );
 
+  const contentFilter = h('div', { class: 'toolbar' },
+    originField(origin, (value) => setQuery({ origin: value || null, page: '1' })),
+    h('p', { class: 'hint', style: 'margin:0' },
+      'Limits this player’s stats, advancements, and achievement counts by content namespace.')
+  );
+
   const stats = h('div', { class: 'stat-grid' },
     h('div', { class: 'stat' }, h('div', { class: 'stat-value' }, String(data.achievements.count)), h('div', { class: 'stat-label' }, 'Achievements')),
     h('div', { class: 'stat' }, h('div', { class: 'stat-value' }, String(data.features.count)), h('div', { class: 'stat-label' }, 'Datapack features')),
@@ -495,6 +541,7 @@ async function renderPlayer(app, name, query) {
   app.replaceChildren(
     h('div', { class: 'breadcrumb' }, h('a', { href: '#/players' }, '‹ All players')),
     header,
+    contentFilter,
     stats
   );
 
@@ -505,6 +552,7 @@ async function renderPlayer(app, name, query) {
     if (query.dir) params.set('dir', query.dir);
     if (query.q) params.set('q', query.q);
     if (query.kind) params.set('kind', query.kind);
+    if (origin) params.set('origin', origin);
     withAccounts(params);
     const advData = await api(withQuery(`/players/${encodeURIComponent(primary)}/advancements`, params));
 
@@ -563,6 +611,7 @@ async function renderPlayer(app, name, query) {
     const params = new URLSearchParams({ page: query.page || '1', pageSize: query.pageSize || '50' });
     if (query.sort) params.set('sort', query.sort);
     if (query.dir) params.set('dir', query.dir);
+    if (origin) params.set('origin', origin);
     withAccounts(params);
     const statsData = await api(
       withQuery(`/players/${encodeURIComponent(primary)}/stats/${activeTab}`, params)
