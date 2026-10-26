@@ -13,6 +13,7 @@ import { itemClassReady } from '../itemClass.js';
 import { isMissingTable } from '../ensureTables.js';
 import { getAllMergedUuids, getMergedUuid, MERGE_MAP_SQL } from '../playerMerges.js';
 import { CUSTOM_GROUPS } from '../customGroups.js';
+import { parseOrigin, andOriginCondition, originCondition } from '../origin.js';
 
 export const apiRouter = express.Router();
 
@@ -231,6 +232,16 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
     const lb = await resolveLeaderboard(req.params.id);
     if (!lb) return res.status(404).json({ error: 'Unknown leaderboard' });
 
+    const origin = parseOrigin(req.query.origin);
+    if (origin === undefined) {
+      return res.status(400).json({ error: 'Unknown content origin' });
+    }
+
+    // Saved custom leaderboards are arbitrary SQL, so their content cannot be
+    // namespace-filtered reliably. Built-in leaderboards all support it.
+    const originSupported = !lb.custom;
+    const activeOrigin = originSupported ? origin : null;
+
     // Collect + validate options.
     const opts = {};
     for (const o of lb.options || []) {
@@ -241,7 +252,7 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
 
     // Sorting is restricted to declared columns -> the identifier can never be
     // user input. Shape the metadata without executing any SQL first.
-    const shape = lb.build(opts, { merges: false, lookup: false });
+    const shape = lb.build(opts, { merges: false, lookup: false, origin: activeOrigin });
     const columns = shape.columns;
     const sortKeys = new Set(columns.map((c) => c.key));
     const sort = sortKeys.has(req.query.sort) ? req.query.sort : shape.defaultSort;
@@ -292,9 +303,9 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
       }
     } else {
       const contexts = [
-        { merges: true, lookup: itemClassReady() },
-        { merges: true, lookup: false },
-        { merges: false, lookup: false },
+        { merges: true, lookup: itemClassReady(), origin: activeOrigin },
+        { merges: true, lookup: false, origin: activeOrigin },
+        { merges: false, lookup: false, origin: activeOrigin },
       ];
       const seen = new Set();
 
@@ -328,6 +339,8 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
       total,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
       options: opts,
+      origin: activeOrigin,
+      originSupported,
     });
   } catch (err) {
     next(err);
@@ -436,6 +449,11 @@ async function findPlayer(nameOrUuid) {
 
 apiRouter.get('/players/:id', async (req, res, next) => {
   try {
+    const origin = parseOrigin(req.query.origin);
+    if (origin === undefined) {
+      return res.status(400).json({ error: 'Unknown content origin' });
+    }
+
     const player = await findPlayer(req.params.id);
     if (!player) return res.status(404).json({ error: 'Player not found' });
 
@@ -458,14 +476,14 @@ apiRouter.get('/players/:id', async (req, res, next) => {
                    WHEN kind = 'tutorial' AND done = 1
                    THEN advancement_id END) AS feature_count
          FROM player_advancements
-         WHERE uuid IN (${placeholders})`,
+         WHERE uuid IN (${placeholders})${andOriginCondition(origin, 'advancement_id')}`,
         uuids
       );
       const [rec] = await pool.query(
         `SELECT advancement_id, namespace, MAX(earned_at) AS earned_at
          FROM player_advancements
          WHERE uuid IN (${placeholders}) AND kind = 'achievement' AND done = 1 AND earned_at IS NOT NULL
-           AND advancement_id NOT LIKE '%/root'
+           AND advancement_id NOT LIKE '%/root'${andOriginCondition(origin, 'advancement_id')}
          GROUP BY advancement_id, namespace
          ORDER BY earned_at DESC
          LIMIT 10`,
@@ -482,12 +500,14 @@ apiRouter.get('/players/:id', async (req, res, next) => {
     // Per-category row counts, for the stats tabs. All of them come back in a
     // single query (UNION ALL) so the page costs one round trip rather than
     // one per category, even when several merged accounts are selected.
-    let categories = await countCategories(uuids);
+    let categories = await countCategories(uuids, origin);
     if (categories.some(c => c.category === 'custom')) {
       try {
         const ph = uuids.map(() => '?').join(',');
         const [rows] = await pool.query(
-          `SELECT stat_key FROM player_stats_custom WHERE uuid IN (${ph}) GROUP BY stat_key`,
+          `SELECT stat_key FROM player_stats_custom
+            WHERE uuid IN (${ph})${andOriginCondition(origin, 'stat_key')}
+            GROUP BY stat_key`,
           uuids
         );
         const groups = { time_played: 0, travel: 0, combat: 0, interaction: 0, other: 0 };
@@ -514,6 +534,7 @@ apiRouter.get('/players/:id', async (req, res, next) => {
       achievements: { count: achievement_count, recent },
       features: { count: feature_count },
       categories,
+      origin,
     });
   } catch (err) {
     next(err);
@@ -530,12 +551,12 @@ apiRouter.get('/players/:id', async (req, res, next) => {
  * simply skipping the ones that are missing. The `used` category is expanded
  * into its three virtual groups.
  */
-async function countCategories(uuids) {
+async function countCategories(uuids, origin = null) {
   const lookupOptions = itemClassReady() ? [true, false] : [false];
 
   for (const lookup of lookupOptions) {
     try {
-      const { sql, params } = buildCategoryCounts(uuids, { lookup });
+      const { sql, params } = buildCategoryCounts(uuids, { lookup, origin });
       const [rows] = await pool.query(sql, params);
       return rows
         .filter((r) => Number(r.n) > 0)
@@ -545,10 +566,10 @@ async function countCategories(uuids) {
     }
   }
 
-  return countCategoriesFallback(uuids, false);
+  return countCategoriesFallback(uuids, false, origin);
 }
 
-async function countCategoriesFallback(uuids, lookup) {
+async function countCategoriesFallback(uuids, lookup, origin = null) {
   const placeholders = uuids.map(() => '?').join(',');
   const categories = [];
 
@@ -557,7 +578,7 @@ async function countCategoriesFallback(uuids, lookup) {
     try {
       const [[{ count }]] = await pool.query(
         `SELECT COUNT(*) AS count FROM player_stats_used u ${filter.join}
-         WHERE u.uuid IN (${placeholders}) AND ${filter.where}`,
+         WHERE u.uuid IN (${placeholders}) AND ${filter.where}${andOriginCondition(origin, 'u.stat_key')}`,
         [...uuids, ...filter.params]
       );
       if (Number(count) > 0) categories.push({ category: groupId, count: Number(count) });
@@ -571,7 +592,8 @@ async function countCategoriesFallback(uuids, lookup) {
     const table = tableForCategory(category);
     try {
       const [[{ count }]] = await pool.query(
-        `SELECT COUNT(*) AS count FROM ${table} WHERE uuid IN (${placeholders})`,
+        `SELECT COUNT(*) AS count FROM ${table}
+          WHERE uuid IN (${placeholders})${andOriginCondition(origin, 'stat_key')}`,
         uuids
       );
       if (Number(count) > 0) categories.push({ category, count: Number(count) });
@@ -585,6 +607,11 @@ async function countCategoriesFallback(uuids, lookup) {
 
 apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
   try {
+    const origin = parseOrigin(req.query.origin);
+    if (origin === undefined) {
+      return res.status(400).json({ error: 'Unknown content origin' });
+    }
+
     const category = req.params.category;
     if (category.startsWith('custom_')) {
       const group = category.replace('custom_', '');
@@ -621,7 +648,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       const page = Math.max(1, parseInt(req.query.page, 10) || 1);
       const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
       const offset = (page - 1) * pageSize;
-      const whereSql = `uuid IN (${placeholders}) AND ${groupWhere}`;
+      const whereSql = `uuid IN (${placeholders}) AND ${groupWhere}${andOriginCondition(origin, 'stat_key')}`;
 
       let total = 0;
       let rows = [];
@@ -656,6 +683,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
         pageSize,
         total,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        origin,
       });
     }
     const isUsedGroupCategory = isUsedGroup(category);
@@ -694,7 +722,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       const filter = isUsedGroupCategory
         ? usedGroupFilter(category, 'u', { lookup })
         : null;
-      const extraWhere = filter ? ` AND ${filter.where}` : '';
+      const extraWhere = `${filter ? ` AND ${filter.where}` : ''}${andOriginCondition(origin, keyExpr)}`;
       const extraParams = filter ? filter.params : [];
       // A virtual category needs 'u' as the alias so the filter can reference it.
       const from = isUsedGroupCategory ? `${table} u ${filter.join}` : table;
@@ -730,6 +758,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       pageSize,
       total,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      origin,
     });
   } catch (err) {
     next(err);
@@ -738,6 +767,11 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
 
 apiRouter.get('/players/:id/features', async (req, res, next) => {
   try {
+    const origin = parseOrigin(req.query.origin);
+    if (origin === undefined) {
+      return res.status(400).json({ error: 'Unknown content origin' });
+    }
+
     const player = await findPlayer(req.params.id);
     if (!player) return res.status(404).json({ error: 'Player not found' });
     const uuids = await resolvePlayerUuids(player, req);
@@ -746,7 +780,7 @@ apiRouter.get('/players/:id/features', async (req, res, next) => {
     try {
       [rows] = await pool.query(
         `SELECT advancement_id, namespace, MAX(done) AS done, MAX(earned_at) AS earned_at FROM player_advancements
-         WHERE uuid IN (${placeholders}) AND kind = 'tutorial'
+         WHERE uuid IN (${placeholders}) AND kind = 'tutorial'${andOriginCondition(origin, 'advancement_id')}
          GROUP BY advancement_id, namespace
          ORDER BY namespace, advancement_id`,
         uuids
@@ -771,6 +805,11 @@ const PLAYER_ADV_SORTS = {
 
 apiRouter.get('/players/:id/advancements', async (req, res, next) => {
   try {
+    const origin = parseOrigin(req.query.origin);
+    if (origin === undefined) {
+      return res.status(400).json({ error: 'Unknown content origin' });
+    }
+
     const player = await findPlayer(req.params.id);
     if (!player) return res.status(404).json({ error: 'Player not found' });
     const uuids = await resolvePlayerUuids(player, req);
@@ -794,6 +833,8 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
     let rows = [];
     try {
       const where = [`uuid IN (${placeholders})`, `done = 1`, `kind IN (${kinds.map(() => '?').join(', ')})`];
+      const originWhere = originCondition(origin, 'advancement_id');
+      if (originWhere) where.push(originWhere);
       const params = [...uuids, ...kinds];
       if (q) {
         where.push('advancement_id LIKE ?');
@@ -830,6 +871,7 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
       pageSize,
       total,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      origin,
     });
   } catch (err) {
     next(err);

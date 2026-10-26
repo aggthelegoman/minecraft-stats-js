@@ -9,6 +9,7 @@
 // name after the colon so nothing is hardcoded to the minecraft namespace.
 
 import { USED_GROUP_IDS, usedGroupFilter } from './usedGroups.js';
+import { andOriginCondition } from './origin.js';
 
 export const STAT_CATEGORIES = [
   'used',
@@ -47,10 +48,11 @@ export function tableForCategory(category) {
  * tools / other) rather than one flat table, so it expands to three counts.
  *
  * @param {string|string[]} uuids one UUID, or every UUID in a merged player
- * @param {{lookup?: boolean}} opts `lookup` uses the item_class lookup table
+ * @param {{lookup?: boolean, origin?: string|null}} opts `lookup` uses the
+ *   item_class lookup table; `origin` limits rows to vanilla/custom namespaces
  * @returns {{sql: string, params: any[]}}
  */
-export function buildCategoryCounts(uuids, { lookup = false } = {}) {
+export function buildCategoryCounts(uuids, { lookup = false, origin = null } = {}) {
   const list = [...new Set((Array.isArray(uuids) ? uuids : [uuids]).filter(Boolean))];
   if (!list.length) throw new Error('buildCategoryCounts requires at least one UUID');
 
@@ -64,7 +66,7 @@ export function buildCategoryCounts(uuids, { lookup = false } = {}) {
       `SELECT '${groupId}' AS c, COUNT(*) AS n
          FROM ${tableForCategory('used')} u
          ${filter.join}
-        WHERE u.uuid IN (${marks}) AND ${filter.where}`
+        WHERE u.uuid IN (${marks}) AND ${filter.where}${andOriginCondition(origin, 'u.stat_key')}`
     );
     params.push(...list, ...filter.params);
   }
@@ -74,7 +76,7 @@ export function buildCategoryCounts(uuids, { lookup = false } = {}) {
     parts.push(
       `SELECT '${category}' AS c, COUNT(*) AS n
          FROM ${tableForCategory(category)}
-        WHERE uuid IN (${marks})`
+        WHERE uuid IN (${marks})${andOriginCondition(origin, 'stat_key')}`
     );
     params.push(...list);
   }

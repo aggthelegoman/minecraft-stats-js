@@ -48,6 +48,11 @@ its own tables, including `player_advancements` (a flattened copy of
 - **Merged player pages**: when a player has merged accounts, checkboxes let you
   include/exclude each one; every tab and count uses the selected accounts. The
   all-server top-player dialog for a stat still includes every account.
+- **Vanilla / Custom filter**: player pages and built-in leaderboards can show
+  only `minecraft:` content or only custom content from mods/datapacks. The
+  filter is applied in SQL before grouping and pagination, so totals and page
+  counts stay accurate. Saved custom leaderboards are not filtered because
+  their SQL is arbitrary.
 - **Datapack Features**: tutorial/toggle "advancements" from datapacks are shown
   here instead of polluting the achievement leaderboards.
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle
@@ -255,6 +260,12 @@ if you need exact aggregation there.
 
 If the merge tables are missing or cannot be created, leaderboards fall back to
 non-merged queries and player pages still work with individual accounts.
+
+Player-page and built-in-leaderboard requests accept `origin=vanilla` or
+`origin=custom` (omit it to show everything). The check is a namespace prefix on
+`stat_key` / `advancement_id`, so new modded or datapack content is classified
+without maintaining an item list. It is applied inside each query before
+`GROUP BY`, `LIMIT` and `OFFSET`.
 
 `kind` is decided at ingest time by `config/advancement-classification.json`
 (see below). Recipes (`*:recipes/**`) are not stored — they are auto-unlocked and

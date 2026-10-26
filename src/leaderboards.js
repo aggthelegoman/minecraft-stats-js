@@ -11,12 +11,19 @@
 
 import { MERGE_MAP_SQL } from './playerMerges.js';
 import { ITEM_CLASS, itemClassExpression } from './usedGroups.js';
+import { andOriginCondition, originCondition } from './origin.js';
 
 // Each `build(opts, ctx)` receives `ctx.merges` and `ctx.lookup`. The API retries
 // with those disabled when an optional table (player_merges / item_class) is
 // missing, so a half-migrated database still renders useful empty pages rather
 // than 500s.
 const usingMerges = (ctx) => ctx?.merges !== false;
+
+// A standalone WHERE clause for builders that have no other conditions.
+const originWhere = (ctx, expr) => {
+  const condition = originCondition(ctx?.origin, expr);
+  return condition ? `WHERE ${condition}` : '';
+};
 
 // Join the identity map to primary players. With one row per member, a primary
 // appears once for itself plus once per merged account.
@@ -96,7 +103,7 @@ export const leaderboards = [
             FROM players p
             ${mapJoinForPlayer(ctx)}
             ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
-            WHERE c.stat_key = 'minecraft:play_time'
+            WHERE c.stat_key = 'minecraft:play_time'${andOriginCondition(ctx.origin, 'c.stat_key')}
             GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
@@ -111,9 +118,10 @@ export const leaderboards = [
     id: 'deaths-by-mob',
     title: 'Causes of Death',
     description: 'Total deaths across the server, grouped by cause.',
-    build: () => ({
+    build: (_opts, ctx = {}) => ({
       sql: `SELECT k.stat_key AS cause, SUM(k.stat_value) AS deaths
             FROM player_stats_killed_by k
+            ${originWhere(ctx, 'k.stat_key')}
             GROUP BY k.stat_key`,
       columns: [
         { key: 'cause', label: 'Cause of death', entity: true },
@@ -133,6 +141,7 @@ export const leaderboards = [
             FROM players p
             ${mapJoinForPlayer(ctx)}
             ${statJoinForPlayer(ctx, 'player_stats_killed_by', 'k')}
+            ${originWhere(ctx, 'k.stat_key')}
             GROUP BY p.uuid, p.name, k.stat_key`,
       columns: [
         { key: 'player', label: 'Player', player: true },
@@ -177,6 +186,7 @@ export const leaderboards = [
                 FROM players p
                 ${mapJoinForPlayer(ctx)}
                 ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
+                ${originWhere(ctx, 'c.stat_key')}
                 GROUP BY p.uuid, p.name`,
           params: [scale.divisor],
           columns: [
@@ -195,7 +205,7 @@ export const leaderboards = [
               FROM players p
               ${mapJoinForPlayer(ctx)}
               ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
-              WHERE c.stat_key = ?
+              WHERE c.stat_key = ?${andOriginCondition(ctx.origin, 'c.stat_key')}
               GROUP BY p.uuid, p.name`,
         params: [scale.divisor, metric.key],
         columns: [
@@ -223,9 +233,10 @@ export const leaderboards = [
                    ROUND(SUM(COALESCE(k.stat_value, 0)) / NULLIF(SUM(COALESCE(d.stat_value, 0)), 0), 2) AS overall_kd
             FROM players p
             ${mapJoinForPlayer(ctx)}
-            ${leftStatJoinForPlayer(ctx, 'player_stats_killed', 'k', "AND k.stat_key = 'minecraft:player'")}
-            ${leftStatJoinForPlayer(ctx, 'player_stats_killed_by', 'kb', "AND kb.stat_key = 'minecraft:player'")}
-            ${leftStatJoinForPlayer(ctx, 'player_stats_custom', 'd', "AND d.stat_key = 'minecraft:deaths'")}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_killed', 'k', "AND k.stat_key = 'minecraft:player'" + andOriginCondition(ctx.origin, 'k.stat_key'))}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_killed_by', 'kb', "AND kb.stat_key = 'minecraft:player'" + andOriginCondition(ctx.origin, 'kb.stat_key'))}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_custom', 'd', "AND d.stat_key = 'minecraft:deaths'" + andOriginCondition(ctx.origin, 'd.stat_key'))}
+            ${ctx.origin ? 'WHERE k.stat_key IS NOT NULL OR kb.stat_key IS NOT NULL OR d.stat_key IS NOT NULL' : ''}
             GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
@@ -250,7 +261,7 @@ export const leaderboards = [
             ${mapJoinForPlayer(ctx)}
             ${statJoinForPlayer(ctx, 'player_advancements', 'a')}
             WHERE a.kind = 'achievement' AND a.done = 1
-              AND a.advancement_id NOT LIKE '%/root'
+              AND a.advancement_id NOT LIKE '%/root'${andOriginCondition(ctx.origin, 'a.advancement_id')}
             GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
@@ -272,7 +283,7 @@ export const leaderboards = [
             FROM player_advancements a
             ${mapJoinForRow(ctx, 'a')}
             WHERE a.kind = 'achievement' AND a.done = 1
-              AND a.advancement_id NOT LIKE '%/root'
+              AND a.advancement_id NOT LIKE '%/root'${andOriginCondition(ctx.origin, 'a.advancement_id')}
             GROUP BY a.advancement_id, a.namespace`,
       columns: [
         { key: 'achievement', label: 'Achievement', advancement: true },
@@ -316,7 +327,7 @@ export const leaderboards = [
               FROM player_stats_used u
               ${lookup ? `LEFT JOIN item_class ic ON ic.stat_key = u.stat_key` : ''}
               ${mapJoinForRow(ctx, 'u')}
-              WHERE ${lookup ? `COALESCE(ic.cls, '${ITEM_CLASS.OTHER}')` : itemClassExpression('u.stat_key')} = ?
+              WHERE ${lookup ? `COALESCE(ic.cls, '${ITEM_CLASS.OTHER}')` : itemClassExpression('u.stat_key')} = ?${andOriginCondition(ctx.origin, 'u.stat_key')}
               GROUP BY u.stat_key`,
         params: [cls],
         columns: [
