@@ -7,7 +7,9 @@ import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
 import { ensureAppTables } from './ensureTables.js';
 import { initItemClass } from './itemClass.js';
-import { isBedrockName, fetchBedrockHead, fetchJavaHead, HEAD_NAME_RE } from './skins.js';
+import { fetchBedrockHead, fetchJavaHead, HEAD_NAME_RE } from './skins.js';
+import { isFloodgatePlayer } from './bedrock.js';
+import { getFloodgatePrefix } from './settings.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -18,14 +20,24 @@ app.use(express.json({ limit: '64kb' }));
 app.use(express.static(config.paths.public, { extensions: ['html'] }));
 
 // Player heads / skins. The folder may be empty or absent; the frontend falls back
-// to /assets/playerhead.svg when an image is missing.
-fs.mkdirSync(config.paths.playerSkins, { recursive: true });
+// to /assets/playerhead.svg when an image is missing. A read-only deployment
+// can still serve the site; it just cannot cache newly fetched heads.
+let skinsWritable = true;
+try {
+  fs.mkdirSync(config.paths.playerSkins, { recursive: true });
+} catch (err) {
+  skinsWritable = false;
+  console.warn(
+    `Could not create skins directory (${config.paths.playerSkins}): ${err.message}. ` +
+      'On-demand head caching is disabled.'
+  );
+}
 app.use(
   '/skins',
   express.static(config.paths.playerSkins, {
     maxAge: '1h',
     fallthrough: true,
-    dotfiles: 'allow', // Bedrock/Floodgate heads are dot-prefixed (.name_head.png)
+    dotfiles: 'allow', // Bedrock/Floodgate heads may be dot-prefixed (.name_head.png)
   })
 );
 
@@ -34,14 +46,15 @@ app.use(
 // validated and only ever used as a URL path segment, so it cannot escape the
 // skins directory or hit another host.
 //
-// Java players come from mc-heads.net. Bedrock/Floodgate players (leading dot)
-// come from the GeyserMC Global API, and only if Geyser stored a converted skin
-// for them; see src/skins.js.
+// Java players come from mc-heads.net. Bedrock/Floodgate players are detected
+// by their Floodgate UUID, so this works even when the server uses no username
+// prefix. Their skin comes from the GeyserMC Global API, and only if Geyser
+// stored a converted skin for them; see src/skins.js.
 const HEAD_FILE_RE = /^(.+)_head\.png$/;
 const headsInFlight = new Set();
 
-async function fetchHeadPng({ name, uuid }) {
-  if (isBedrockName(name)) {
+async function fetchHeadPng({ name, uuid }, prefix) {
+  if (isFloodgatePlayer({ name, uuid }, prefix)) {
     // Bedrock/Floodgate players only have a skin if Geyser converted and
     // stored one when they joined. See src/skins.js for the limitations.
     const head = await fetchBedrockHead(uuid, {
@@ -53,7 +66,7 @@ async function fetchHeadPng({ name, uuid }) {
 }
 
 app.get('/skins/:file', async (req, res, next) => {
-  if (!config.skins.fetchOnDemand) return next();
+  if (!config.skins.fetchOnDemand || !skinsWritable) return next();
   const match = HEAD_FILE_RE.exec(req.params.file);
   if (!match) return next();
   const name = match[1];
@@ -65,7 +78,8 @@ app.get('/skins/:file', async (req, res, next) => {
     // sent to the third-party API (and stops the cache from being filled).
     const [known] = await pool.query('SELECT uuid FROM players WHERE name = ? LIMIT 1', [name]);
     if (known.length === 0) return next();
-    const buf = await fetchHeadPng({ name, uuid: known[0].uuid });
+    const prefix = await getFloodgatePrefix();
+    const buf = await fetchHeadPng({ name, uuid: known[0].uuid }, prefix);
     if (!buf) return next(); // no real skin -> 404 -> frontend placeholder
     await fsp.writeFile(path.join(config.paths.playerSkins, `${name}_head.png`), buf);
     res.set('Cache-Control', 'public, max-age=3600');
@@ -93,8 +107,13 @@ app.get('*', (_req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, _req, res, _next) => {
-  console.error('[error]', err);
-  res.status(500).json({ error: err.message || 'Internal server error' });
+  if (res.headersSent) return;
+  const status =
+    Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+  if (status >= 500) console.error('[error]', err);
+  res.status(status).json({
+    error: status >= 500 ? 'Internal server error' : err.message || 'Request failed',
+  });
 });
 
 async function start() {
@@ -111,11 +130,25 @@ async function start() {
   // be created the app falls back to computing the split per query.
   await initItemClass();
 
-  app.listen(config.port, () => {
+  if (config.admin.user === 'admin' && config.admin.password === 'admin') {
+    console.warn(
+      'WARNING: ADMIN_USER/ADMIN_PASSWORD are still the built-in defaults. ' +
+        'Set them in .env before exposing /admin.'
+    );
+  }
+
+  const server = app.listen(config.port, () => {
     console.log(`Minecraft stats web: http://localhost:${config.port}`);
     console.log(`  DB: ${config.db.user}@${config.db.host}:${config.db.port}/${config.db.database}`);
     console.log(`  Skins dir: ${config.paths.playerSkins}`);
   });
+  server.on('error', (err) => {
+    console.error(`Could not start web server on port ${config.port}: ${err.message}`);
+    process.exitCode = 1;
+  });
 }
 
-start();
+start().catch((err) => {
+  console.error('Startup failed:', err);
+  process.exitCode = 1;
+});

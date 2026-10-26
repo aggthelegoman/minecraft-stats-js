@@ -10,6 +10,7 @@ import {
   mergePlayers,
   unmergePlayer,
 } from '../playerMerges.js';
+import { getFloodgatePrefix, setFloodgatePrefix } from '../settings.js';
 import {
   checkCredentials,
   issueToken,
@@ -19,6 +20,13 @@ import {
   COOKIE_NAME,
   cookieOptions,
 } from '../auth.js';
+import {
+  loginKey,
+  isLoginBlocked,
+  retryAfterSeconds,
+  recordLoginFailure,
+  clearLoginFailures,
+} from '../rateLimit.js';
 import {
   createCustomLeaderboard,
   deleteCustomLeaderboard,
@@ -49,10 +57,20 @@ const WRITE_RE =
 
 adminRouter.post('/login', (req, res) => {
   const { username, password } = req.body || {};
+  const key = loginKey(req, username);
+  if (isLoginBlocked(key)) {
+    const retry = retryAfterSeconds(key);
+    res.set('Retry-After', String(retry));
+    return res.status(429).json({
+      error: `Too many failed sign-ins. Try again in ${Math.ceil(retry / 60)} minute(s).`,
+    });
+  }
   if (!checkCredentials(username, password)) {
+    recordLoginFailure(key);
     return res.status(401).json({ error: 'Invalid username or password' });
   }
-  res.cookie(COOKIE_NAME, issueToken(), cookieOptions(12 * 3600 * 1000));
+  clearLoginFailures(key);
+  res.cookie(COOKIE_NAME, issueToken(), cookieOptions());
   res.json({ authenticated: true, user: config.admin.user });
 });
 
@@ -253,14 +271,24 @@ adminRouter.post('/items/pin', async (req, res, next) => {
 
 adminRouter.get('/merges', async (_req, res, next) => {
   try {
-    const [settings, merges, candidates, playersRes] = await Promise.all([
+    const [settings, floodgatePrefix, merges, candidates, playersRes] = await Promise.all([
       getMergeSettings(),
+      getFloodgatePrefix(),
       listMerges(),
       findAutoMergeCandidates(),
       pool.query('SELECT uuid, name FROM players ORDER BY name'),
     ]);
     const players = Array.isArray(playersRes[0]) ? playersRes[0] : playersRes;
-    res.json({ settings, merges, candidates, players });
+    res.json({
+      settings: {
+        ...settings,
+        floodgate_prefix: floodgatePrefix,
+        auto_merge_allowed: Boolean(floodgatePrefix),
+      },
+      merges,
+      candidates,
+      players,
+    });
   } catch (err) {
     next(err);
   }
@@ -268,8 +296,22 @@ adminRouter.get('/merges', async (_req, res, next) => {
 
 adminRouter.post('/merges/settings', async (req, res, next) => {
   try {
-    const result = await setAutoMerge(Boolean(req.body?.auto_merge));
-    res.json(result);
+    const body = req.body || {};
+    if (Object.hasOwn(body, 'auto_merge')) {
+      await setAutoMerge(Boolean(body.auto_merge));
+    }
+    if (Object.hasOwn(body, 'floodgate_prefix')) {
+      await setFloodgatePrefix(body.floodgate_prefix);
+    }
+    const [settings, floodgatePrefix] = await Promise.all([
+      getMergeSettings(),
+      getFloodgatePrefix(),
+    ]);
+    res.json({
+      ...settings,
+      floodgate_prefix: floodgatePrefix,
+      auto_merge_allowed: Boolean(floodgatePrefix),
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

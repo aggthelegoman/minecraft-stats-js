@@ -1,7 +1,7 @@
 -- Schema for the Minecraft stats web app.
 -- Matches the existing tables produced by the RooByteNet "Minecraft-Statistics-to-MySQL"
 -- ingestion, plus the app-owned tables (player_advancements, custom_leaderboards,
--- item_class, player_merges, merge_settings).
+-- item_class, player_merges, merge_settings, app_settings).
 --
 -- Safe to run repeatedly (IF NOT EXISTS). Use `npm run db:reset` to drop and rebuild.
 
@@ -206,8 +206,9 @@ CREATE TABLE IF NOT EXISTS item_class (
   KEY idx_item_class_cls (cls)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Player merges connect a secondary account (usually a Bedrock/Floodgate name
--- with a leading dot) to the primary account that represents it on the site.
+-- Player merges connect a secondary account (usually a Bedrock/Floodgate name)
+-- to the primary account that represents it on the site. Floodgate usernames
+-- may use a configurable prefix (default "."), stored in app_settings.
 -- Merges are kept flat: primary_uuid is never itself a member_uuid. Stats,
 -- achievements, and leaderboards are aggregated across the primary + members.
 CREATE TABLE IF NOT EXISTS player_merges (
@@ -227,4 +228,16 @@ CREATE TABLE IF NOT EXISTS merge_settings (
   id         TINYINT UNSIGNED NOT NULL PRIMARY KEY,
   auto_merge TINYINT(1)       NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Runtime settings that should be editable from the admin page. The app creates
+-- this table and seeds `floodgate_prefix` on an existing database at startup.
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key   VARCHAR(64)  NOT NULL,
+  setting_value VARCHAR(255) NOT NULL,
+  updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (setting_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO app_settings (setting_key, setting_value)
+VALUES ('floodgate_prefix', '.');
 

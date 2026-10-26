@@ -21,6 +21,7 @@
 import { pool } from './db.js';
 import { config } from './config.js';
 import { ITEM_CLASS_TABLE, ITEM_CLASS, itemClassExpression } from './usedGroups.js';
+import { addColumnIfMissing } from './migrations.js';
 
 export { ITEM_CLASS_TABLE, ITEM_CLASS };
 
@@ -120,21 +121,16 @@ export async function ensureItemClassTable() {
  * existing database is upgraded the first time the new code runs.
  */
 async function migrateItemClassTable() {
-  const [cols] = await pool.query(
-    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-    [ITEM_CLASS_TABLE]
+  await addColumnIfMissing(
+    ITEM_CLASS_TABLE,
+    'source',
+    `ENUM('auto','manual') NOT NULL DEFAULT 'auto' AFTER cls`
   );
-  const have = new Set(cols.map((c) => c.COLUMN_NAME));
-  const want = [
-    { name: 'source', ddl: `ADD COLUMN source ENUM('auto','manual') NOT NULL DEFAULT 'auto' AFTER cls` },
-    { name: 'pinned', ddl: `ADD COLUMN pinned TINYINT(1) NOT NULL DEFAULT 0 AFTER source` },
-  ];
-  for (const col of want) {
-    if (have.has(col.name)) continue;
-    await pool.query(`ALTER TABLE ${ITEM_CLASS_TABLE} ${col.ddl}`);
-    console.log(`  item_class: added column "${col.name}"`);
-  }
+  await addColumnIfMissing(
+    ITEM_CLASS_TABLE,
+    'pinned',
+    `TINYINT(1) NOT NULL DEFAULT 0 AFTER source`
+  );
 }
 
 /**
@@ -163,9 +159,10 @@ export async function rebuildItemClass() {
   if (inFlight) return inFlight;
 
   inFlight = (async () => {
-    const conn = await pool.getConnection();
     const started = Date.now();
+    let conn;
     try {
+      conn = await pool.getConnection();
       await conn.beginTransaction();
       // Keep only pinned rows
       const [kept] = await conn.query(
@@ -198,15 +195,17 @@ export async function rebuildItemClass() {
       ready = true;
       return { rows, ms };
     } catch (err) {
-      try {
-        await conn.rollback();
-      } catch {
-        // the connection is already broken; releasing it discards the transaction
+      if (conn) {
+        try {
+          await conn.rollback();
+        } catch {
+          // the connection is already broken; releasing it discards the transaction
+        }
       }
       status.error = err.sqlMessage || err.message;
       throw err;
     } finally {
-      conn.release();
+      if (conn) conn.release();
       inFlight = null;
     }
   })();

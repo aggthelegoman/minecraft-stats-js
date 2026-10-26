@@ -1,9 +1,9 @@
 // Download player head images into the skins folder.
 //
 // Shared by `npm run fetch-heads` and the admin console's Sync tab. Java players
-// are resolved through mc-heads.net. Bedrock/Floodgate players (leading dot) use
-// the GeyserMC Global API, because their skin only exists if Geyser converted and
-// stored one when they joined; see src/skins.js.
+// are resolved through mc-heads.net. Bedrock/Floodgate players are detected by
+// their Floodgate UUID and use the GeyserMC Global API, because their skin only
+// exists if Geyser converted and stored one when they joined; see src/skins.js.
 //
 // The sync is deliberately guarded by a module-level lock: it makes many
 // outbound requests and two concurrent runs would both hammer the APIs.
@@ -12,12 +12,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pool } from './db.js';
 import { config } from './config.js';
-import {
-  HEAD_NAME_RE,
-  isBedrockName,
-  fetchBedrockHead,
-  fetchJavaHead,
-} from './skins.js';
+import { HEAD_NAME_RE, fetchBedrockHead, fetchJavaHead } from './skins.js';
+import { isFloodgatePlayer } from './bedrock.js';
+import { getFloodgatePrefix } from './settings.js';
 
 const CONCURRENCY = 4;
 const MAX_ERRORS = 50;
@@ -55,6 +52,7 @@ async function run({ force = false, allowDefault = false, size = 64, onProgress 
   await fsp.mkdir(dir, { recursive: true });
 
   const [players] = await pool.query('SELECT name, uuid FROM players ORDER BY name');
+  const prefix = await getFloodgatePrefix();
   const total = players.length;
   const requestedSize = Math.min(256, Math.max(16, parseInt(size, 10) || 64));
 
@@ -110,7 +108,7 @@ async function run({ force = false, allowDefault = false, size = 64, onProgress 
     }
 
     try {
-      if (isBedrockName(name)) {
+      if (isFloodgatePlayer({ name, uuid }, prefix)) {
         const head = await fetchBedrockHead(uuid, { allowDefault });
         if (!head) {
           // No converted skin (or a default Steve/Alex that we are treating as

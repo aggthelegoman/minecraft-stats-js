@@ -194,13 +194,33 @@ function renderMergesView(container) {
   const manualEl = h('div', {});
   const mergesEl = h('div', {});
   const statusEl = h('div', { class: 'error', style: 'display:none' });
+  const prefixInput = h('input', {
+    type: 'text',
+    maxlength: '16',
+    placeholder: 'e.g. .',
+    style: 'max-width: 18rem',
+  });
+  const prefixStatus = h('div', { class: 'hint' });
+  const prefixBtn = h('button', { class: 'btn primary', type: 'button' }, 'Save prefix');
 
   container.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Bedrock / Floodgate')),
+      h('div', { class: 'card-body' },
+        h('p', {}, 'Floodgate adds a prefix to Bedrock usernames. Set this to match the ',
+          h('code', {}, 'username-prefix'), ' in Floodgate\'s ', h('code', {}, 'config.yml'),
+          '. The default is ', h('code', {}, '.'), '.'),
+        h('div', { class: 'field' },
+          h('label', {}, 'Username prefix'),
+          prefixInput,
+          h('div', { class: 'admin-actions' }, prefixBtn)),
+        prefixStatus,
+        h('p', { class: 'hint' }, 'Bedrock heads are detected from the Floodgate UUID, so they work even with an empty prefix. Automatic merging is disabled when the prefix is empty because names alone would be ambiguous.'))),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', {}, 'Auto-merge settings')),
       h('div', { class: 'card-body' }, settingsEl, h('div', { class: 'admin-actions' }, autoBtn))),
     h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h2', {}, 'Auto-detected matches (Java name ↔ Floodgate .name)')),
+      h('div', { class: 'card-head' }, h('h2', {}, 'Auto-detected matches (Java name ↔ Floodgate/Bedrock name)')),
       h('div', { class: 'card-body' }, candidatesEl)),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', {}, 'Manual merge')),
@@ -216,8 +236,15 @@ function renderMergesView(container) {
     statusEl.style.display = msg ? 'block' : 'none';
   }
 
-  let data = { settings: { auto_merge: false }, merges: [], candidates: [], players: [] };
-  const autoToggle = h('label', { class: 'check' }, h('input', { type: 'checkbox' }), ' Enable automatic merging of Java and Bedrock players with the same name (ignoring the leading "." from Floodgate)');
+  let data = {
+    settings: { auto_merge: false, floodgate_prefix: '.', auto_merge_allowed: true },
+    merges: [],
+    candidates: [],
+    players: [],
+  };
+  const autoCheckbox = h('input', { type: 'checkbox' });
+  const autoLabel = h('span');
+  const autoToggle = h('label', { class: 'check' }, autoCheckbox, autoLabel);
 
   settingsEl.replaceChildren(autoToggle);
 
@@ -229,8 +256,19 @@ function renderMergesView(container) {
       showError(err.message);
       return;
     }
-    const autoCheckbox = autoToggle.querySelector('input');
+    const prefix = data.settings.floodgate_prefix ?? '.';
+    const allowed = Boolean(prefix);
+    prefixInput.value = prefix;
+    prefixStatus.textContent = allowed
+      ? ''
+      : 'No prefix is set. Automatic merging is unavailable; use manual merge or set a prefix.';
+    prefixStatus.style.color = allowed ? '' : 'var(--danger)';
+
     autoCheckbox.checked = Boolean(data.settings.auto_merge);
+    autoBtn.disabled = !allowed;
+    autoLabel.textContent = allowed
+      ? ` Enable automatic merging of Java and Bedrock players with the same name (ignoring the Floodgate prefix "${prefix}")`
+      : ' Automatic merging needs a Floodgate username prefix.';
     autoCheckbox.onchange = async () => {
       const next = autoCheckbox.checked;
       try {
@@ -305,8 +343,30 @@ function renderMergesView(container) {
     }
   }
 
+  prefixBtn.addEventListener('click', async () => {
+    showError('');
+    prefixBtn.disabled = true;
+    try {
+      await api('/merges/settings', {
+        method: 'POST',
+        body: { floodgate_prefix: prefixInput.value },
+      });
+      await load();
+      prefixStatus.textContent = 'Saved.';
+      prefixStatus.style.color = '';
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      prefixBtn.disabled = false;
+    }
+  });
+
   autoBtn.addEventListener('click', async () => {
     showError('');
+    if (!data.settings.auto_merge_allowed) {
+      showError('Set a Floodgate username prefix before running automatic merges.');
+      return;
+    }
     try {
       const res = await api('/merges/auto', { method: 'POST' });
       alert(`Merged ${res.merged} account(s)`);

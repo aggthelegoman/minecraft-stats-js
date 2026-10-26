@@ -1,4 +1,5 @@
 import { PNG } from 'pngjs';
+import { DEFAULT_FLOODGATE_PREFIX, xuidFromFloodgateUuid } from './bedrock.js';
 
 // ---------------------------------------------------------------------------
 // Bedrock / Floodgate skin support
@@ -20,31 +21,19 @@ const DEFAULT_TIMEOUT_MS = 6000;
 const MAX_HEAD_BYTES = 512 * 1024;
 
 /** Player names that are safe to use as a single file name. */
-export const HEAD_NAME_RE = /^[A-Za-z0-9_.\- ]{1,32}$/;
-
-/** A Floodgate player is identified by the leading dot on their username. */
-export function isBedrockName(name) {
-  return typeof name === 'string' && name.startsWith('.');
-}
+export const HEAD_NAME_RE = /^[A-Za-z0-9_.\- +*]{1,32}$/;
 
 /**
- * Derive the Xbox XUID from a Floodgate UUID.
- *
- * Floodgate UUIDs look like `00000000-0000-0000-000X-<12 hex digits>`; the real
- * Xbox XUID is the 12-hex-digit suffix prefixed with a `9` nibble. Deriving it
- * locally avoids the gamertag lookup endpoint, which is rate-limited and often
- * answers 503.
- *
- *   ...-01f5ab52fc11  ->  2535429443353617  (0x901f5ab52fc11)
- *
- * Returns null when the UUID does not have a usable suffix.
+ * Compatibility helper for callers that only have a name. The authoritative
+ * check is `isFloodgatePlayer({ name, uuid }, prefix)` in src/bedrock.js; a
+ * Floodgate UUID is reliable even when the server uses no username prefix.
  */
-export function xuidFromFloodgateUuid(uuid) {
-  if (typeof uuid !== 'string') return null;
-  const hex = uuid.replace(/-/g, '').slice(-12);
-  if (!/^[0-9a-f]{12}$/i.test(hex)) return null;
-  return BigInt('0x9' + hex).toString();
+export function isBedrockName(name, prefix = DEFAULT_FLOODGATE_PREFIX) {
+  return Boolean(prefix) && typeof name === 'string' && name.startsWith(prefix);
 }
+
+// Re-export for existing scripts that import it from this module.
+export { xuidFromFloodgateUuid };
 
 async function fetchWithTimeout(url, timeout) {
   return fetch(url, {

@@ -4,7 +4,8 @@ import { syncHeads } from '../src/headSync.js';
 
 // Downloads a front-facing head image for every player into the skins folder,
 // named exactly like the ingest pipeline expects:  <name>_head.png
-// (Bedrock/Floodgate names keep their leading dot, e.g. ".steve_head.png").
+// (Bedrock/Floodgate names keep the configured prefix, e.g. ".steve_head.png"
+// for the default "." prefix).
 //
 //   node scripts/fetch-heads.js            # only missing heads
 //   node scripts/fetch-heads.js --force    # re-download everything

@@ -6,7 +6,8 @@ import { config } from './config.js';
 
 export const COOKIE_NAME = 'mcstats_admin';
 
-const TTL_MS = (parseInt(process.env.SESSION_TTL_HOURS || '12', 10) || 12) * 3600 * 1000;
+export const SESSION_TTL_MS =
+  (parseInt(process.env.SESSION_TTL_HOURS || '12', 10) || 12) * 3600 * 1000;
 
 const SECRET =
   process.env.SESSION_SECRET ||
@@ -48,7 +49,7 @@ export function verifyToken(token) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (data.u !== config.admin.user) return false;
-    if (typeof data.iat !== 'number' || Date.now() - data.iat > TTL_MS) return false;
+    if (typeof data.iat !== 'number' || Date.now() - data.iat > SESSION_TTL_MS) return false;
     return true;
   } catch {
     return false;
@@ -63,12 +64,18 @@ export function parseCookies(header) {
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      // A malformed cookie must not turn into a 500 on every request.
+      out[k] = v;
+    }
   }
   return out;
 }
 
-export function cookieOptions(maxAgeMs) {
+export function cookieOptions(maxAgeMs = SESSION_TTL_MS) {
   return {
     httpOnly: true,
     sameSite: 'strict',

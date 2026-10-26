@@ -1,5 +1,7 @@
 import { pool } from './db.js';
 import { isMissingTable } from './ensureTables.js';
+import { hasFloodgatePrefix, isFloodgatePlayer, stripFloodgatePrefix } from './bedrock.js';
+import { getFloodgatePrefix } from './settings.js';
 
 // A merge maps an account (member_uuid) onto the account that owns it
 // (primary_uuid). Merges are kept flat: the primary is never itself a member.
@@ -32,17 +34,9 @@ export const MERGE_MAP_SQL = `(
    WHERE rn = 1
 )`;
 
-function isBedrockName(name) {
-  return typeof name === 'string' && name.startsWith('.');
-}
-
-function stripBedrockDot(name) {
-  return typeof name === 'string' && name.startsWith('.') ? name.slice(1) : name;
-}
-
-function normalizeForMatch(name) {
+function normalizeForMatch(name, prefix) {
   if (typeof name !== 'string') return '';
-  return stripBedrockDot(name).toLowerCase().replace(/[_\-\s]+/g, '');
+  return stripFloodgatePrefix(name, prefix).toLowerCase().replace(/[_\-\s]+/g, '');
 }
 
 function levenshtein(a, b) {
@@ -62,7 +56,7 @@ function levenshtein(a, b) {
 }
 
 // Only fuzzy-match names long enough to make a typo meaningful. Short names are
-// matched exactly (after stripping the Floodgate dot/separators) to avoid
+// matched exactly (after stripping the Floodgate prefix/separators) to avoid
 // merging unrelated players such as "bob" and "bobby".
 function isSimilar(a, b) {
   if (!a || !b) return false;
@@ -152,6 +146,12 @@ export async function getAllMergedUuids(uuid) {
 }
 
 export async function findAutoMergeCandidates() {
+  const prefix = await getFloodgatePrefix();
+  // Without a prefix the name-based heuristic cannot tell a Bedrock account
+  // from a Java one. Heads still work through the Floodgate UUID, but automatic
+  // matching would risk merging the wrong accounts.
+  if (!prefix) return [];
+
   let players;
   try {
     [players] = await pool.query(`SELECT uuid, name FROM players ORDER BY name`);
@@ -161,11 +161,18 @@ export async function findAutoMergeCandidates() {
   }
 
   const bedrock = players
-    .filter((p) => isBedrockName(p.name))
-    .map((p) => ({ ...p, base: stripBedrockDot(p.name).toLowerCase(), norm: normalizeForMatch(p.name) }));
+    // A prefix is required for the name heuristic: if it doesn't match the
+    // Bedrock username we cannot safely strip it, so leave that account for a
+    // manual merge instead of fuzzy-matching through the prefix.
+    .filter((p) => isFloodgatePlayer(p, prefix) && hasFloodgatePrefix(p.name, prefix))
+    .map((p) => ({
+      ...p,
+      base: stripFloodgatePrefix(p.name, prefix).toLowerCase(),
+      norm: normalizeForMatch(p.name, prefix),
+    }));
   const java = players
-    .filter((p) => !isBedrockName(p.name))
-    .map((p) => ({ ...p, base: p.name.toLowerCase(), norm: normalizeForMatch(p.name) }));
+    .filter((p) => !isFloodgatePlayer(p, prefix))
+    .map((p) => ({ ...p, base: p.name.toLowerCase(), norm: normalizeForMatch(p.name, prefix) }));
 
   const javaByBase = new Map();
   const javaByNorm = new Map();
@@ -208,7 +215,7 @@ export async function findAutoMergeCandidates() {
         bedrock_name: b.name,
         java_uuid: j.uuid,
         java_name: j.name,
-        base_name: stripBedrockDot(b.name),
+        base_name: stripFloodgatePrefix(b.name, prefix),
         match,
         distance: match === 'fuzzy' ? levenshtein(j.norm, b.norm) : 0,
       });
@@ -222,6 +229,12 @@ export async function applyAutoMerges() {
   const settings = await getMergeSettings();
   if (!settings.auto_merge) {
     throw new Error('Auto-merge is disabled. Enable it in the admin panel first.');
+  }
+  const prefix = await getFloodgatePrefix();
+  if (!prefix) {
+    throw new Error(
+      'Auto-merge needs a Floodgate username prefix. Set one on the Player merges tab, or merge accounts manually.'
+    );
   }
 
   const candidates = await findAutoMergeCandidates();

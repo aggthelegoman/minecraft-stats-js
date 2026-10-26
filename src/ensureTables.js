@@ -1,4 +1,5 @@
 import { pool } from './db.js';
+import { getColumnCollation, ensureTableCollation } from './migrations.js';
 
 // The app adds its own tables on top of the existing stats schema. They are
 // created idempotently at boot so `npm start` works against an already-populated
@@ -9,12 +10,21 @@ import { pool } from './db.js';
 // collation than ours (e.g. utf8mb4_general_ci), and MySQL refuses to create a
 // FK between CHAR columns with mismatched collations. The app tolerates
 // orphaned rows; `advancement_sync.py` replaces a player's rows wholesale.
+//
+// The tables are created with the *source* database's character set and
+// collation, so joins against `players.uuid` cannot fail with "Illegal mix of
+// collations". Existing installs are converted additively at startup.
 // Names are left unquoted deliberately — they are fixed identifiers.
+
+function appTableSql(body, { cs, co }) {
+  return `CREATE TABLE IF NOT EXISTS ${body}
+    ) ENGINE=InnoDB DEFAULT CHARSET=${cs} COLLATE=${co}`;
+}
 
 const APP_TABLES = [
   {
     name: 'player_advancements',
-    sql: `CREATE TABLE IF NOT EXISTS player_advancements (
+    sql: (collation) => appTableSql(`player_advancements (
       id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       uuid            CHAR(36)        NOT NULL,
       advancement_id  VARCHAR(255)    NOT NULL,
@@ -29,12 +39,11 @@ const APP_TABLES = [
       KEY idx_adv_uuid (uuid),
       KEY idx_adv_id (advancement_id),
       KEY idx_adv_namespace (namespace),
-      KEY idx_adv_kind (kind)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      KEY idx_adv_kind (kind)`, collation),
   },
   {
     name: 'custom_leaderboards',
-    sql: `CREATE TABLE IF NOT EXISTS custom_leaderboards (
+    sql: (collation) => appTableSql(`custom_leaderboards (
       id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       slug         VARCHAR(64)     NOT NULL,
       title        VARCHAR(160)    NOT NULL,
@@ -44,12 +53,11 @@ const APP_TABLES = [
       created_at   DATETIME        NOT NULL,
       updated_at   DATETIME        NOT NULL,
       PRIMARY KEY (id),
-      UNIQUE KEY uk_custom_slug (slug)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      UNIQUE KEY uk_custom_slug (slug)`, collation),
   },
   {
     name: 'player_merges',
-    sql: `CREATE TABLE IF NOT EXISTS player_merges (
+    sql: (collation) => appTableSql(`player_merges (
       id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       primary_uuid CHAR(36)        NOT NULL,
       member_uuid  CHAR(36)        NOT NULL,
@@ -57,15 +65,21 @@ const APP_TABLES = [
       created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       UNIQUE KEY uk_player_merge_member (member_uuid),
-      KEY idx_player_merge_primary (primary_uuid)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      KEY idx_player_merge_primary (primary_uuid)`, collation),
   },
   {
     name: 'merge_settings',
-    sql: `CREATE TABLE IF NOT EXISTS merge_settings (
+    sql: (collation) => appTableSql(`merge_settings (
       id    TINYINT UNSIGNED NOT NULL PRIMARY KEY,
-      auto_merge TINYINT(1)   NOT NULL DEFAULT 0
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      auto_merge TINYINT(1)   NOT NULL DEFAULT 0`, collation),
+  },
+  {
+    name: 'app_settings',
+    sql: (collation) => appTableSql(`app_settings (
+      setting_key   VARCHAR(64)  NOT NULL,
+      setting_value VARCHAR(255) NOT NULL,
+      updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (setting_key)`, collation),
   },
 ];
 
@@ -75,11 +89,14 @@ export function isMissingTable(err) {
 }
 
 /**
- * Create the app-owned tables if they don't exist.
+ * Create the app-owned tables if they don't exist and normalise their
+ * collations to the source database's.
  * @returns {Promise<string[]>} names of tables that were created
  */
 export async function ensureAppTables() {
+  const collation = await getColumnCollation('players', 'uuid');
   const created = [];
+
   for (const table of APP_TABLES) {
     const [[row]] = await pool.query(
       `SELECT COUNT(*) AS n
@@ -87,8 +104,18 @@ export async function ensureAppTables() {
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
       [table.name]
     );
-    if (row.n === 0) created.push(table.name);
-    await pool.query(table.sql);
+    if (Number(row.n) === 0) created.push(table.name);
+    await pool.query(table.sql(collation));
+    await ensureTableCollation(table.name, collation);
   }
+
+  // Seed the default prefix. `INSERT IGNORE` leaves an admin's saved value
+  // untouched on every later startup.
+  await pool.query(
+    `INSERT IGNORE INTO app_settings (setting_key, setting_value)
+     VALUES ('floodgate_prefix', ?)`,
+    ['.']
+  );
+
   return created;
 }

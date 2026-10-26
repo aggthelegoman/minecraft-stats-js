@@ -10,7 +10,7 @@ This project **only replaces the presentation layer** (the original was a Python
 Streamlit app). The ingestion tables are unchanged. The app adds a small set of
 its own tables, including `player_advancements` (a flattened copy of
 `world/advancements/<uuid>.json`), `custom_leaderboards`, `item_class`,
-`player_merges`, and `merge_settings`.
+`player_merges`, `merge_settings`, and `app_settings`.
 
 - Backend: Node.js + Express, `mysql2` (prepared statements only)
 - Frontend: vanilla JavaScript, no framework, no build step
@@ -62,9 +62,19 @@ its own tables, including `player_advancements` (a flattened copy of
 
 ## Requirements
 
-- Node.js 20 or newer
-- A MariaDB / MySQL database populated by the stats ingestion
-- Optional: player head images in `player_skins/`
+- **Node.js 20+** and npm (the app uses the built-in `fetch` and recursive CTEs
+  in the database, not in Node).
+- **MariaDB 10.2+ or MySQL 8+** populated by the stats ingestion. The app uses
+  window functions and recursive CTEs for merged accounts.
+- A database user that can read the ingestion tables and create/alter the
+  app-owned tables. If that is not possible, set `ITEM_CLASS=0` and expect the
+  merge/advancement features to degrade gracefully (see below).
+- Optional: **Python 3** plus `mysql-connector-python` and `paramiko` for the
+  repository's `advancement_sync.py` / ingestion helper scripts.
+- Optional: outbound HTTPS access for Java heads (`mc-heads.net`) and
+  Bedrock/Floodgate skins (`api.geysermc.org`). Set `FETCH_HEADS_ON_DEMAND=0`
+  for an offline deployment.
+- Optional: player head images already present in `player_skins/`.
 
 ---
 
@@ -77,7 +87,7 @@ npm start                 # http://localhost:3000
 ```
 
 The app creates its own tables (`player_advancements`, `custom_leaderboards`,
-`item_class`, `player_merges`, `merge_settings`) automatically at startup, so
+`item_class`, `player_merges`, `merge_settings`, `app_settings`) automatically at startup, so
 pointing `.env` at an existing stats database is enough. `npm run db:init` is
 only needed to create a brand-new database (or use `npm run db:reset` for a
 scratch database). If a table cannot be created, the related feature degrades
@@ -108,7 +118,9 @@ Player heads are served from `./player_skins/` at `/skins`. Names follow the
 existing convention:
 
 - Java: `player_skins/<name>_head.png`
-- Bedrock / Floodgate: `player_skins/.<name>_head.png` (leading dot kept)
+- Bedrock / Floodgate: `player_skins/<prefixed-name>_head.png` (the configured
+  prefix is kept as part of the filename, e.g. `.name_head.png` for the default
+  `.` prefix)
 
 Missing images fall back to a built-in placeholder. Heads are also fetched
 **on demand** the first time a known player's image is requested, then cached in
@@ -144,7 +156,16 @@ Consequences:
   default; set `BEDROCK_ALLOW_DEFAULT_SKINS=1` to display them anyway.
 - The XUID is derived from the player's Floodgate UUID (the 12-hex-digit suffix
   prefixed with `9`), so no rate-limited gamertag lookup is needed. See
-  `src/skins.js`.
+  `src/bedrock.js` and `src/skins.js`.
+- Floodgate's username prefix is configurable on the **Player merges** tab
+  (default `.`). Bedrock players are detected by their Floodgate UUID, so
+  heads and manual merges still work if the prefix is empty or has been
+  changed. Only automatic name matching needs a prefix; it is disabled while
+  the prefix is empty to avoid merging unrelated accounts.
+- If two players have exactly the same cached filename (for example a Java
+  player and a no-prefix Bedrock player with the same name), the skin cache
+  cannot distinguish them. Give Bedrock a prefix, or manage those heads
+  directly in `player_skins/`.
 
 Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from making outbound requests;
 new players then show the placeholder until `npm run fetch-heads` is run.
@@ -190,12 +211,17 @@ player_merges(
 )
 
 merge_settings(id, auto_merge)
+
+app_settings(setting_key, setting_value, updated_at)
 ```
 
 All are created with `CREATE TABLE IF NOT EXISTS` at startup (and by
-`npm run db:init`). `player_advancements` deliberately has no foreign key:
-existing `players` tables may use a different collation, and MariaDB rejects a
-foreign key across mismatched `CHAR` collations.
+`npm run db:init`). The app copies the character set/collation of
+`players.uuid` for its tables and converts mismatched existing app tables at
+startup, so joins cannot fail with an "Illegal mix of collations" error.
+`player_advancements` deliberately has no foreign key: existing `players`
+tables may use a different collation, and MariaDB rejects a foreign key across
+mismatched `CHAR` collations.
 
 ### Player merges
 
@@ -206,12 +232,15 @@ new primary. Merges are managed on the **Player merges** tab of `/admin`:
 
 - **Manual merge** — pick any two players. The server rejects self-merges,
   duplicate members, and cycles.
-- **Auto-merge** — only runs when enabled in the settings row. It looks for
-  Bedrock names (leading dot) whose Java counterpart matches exactly, after
-  stripping separators/dot, or within an edit distance of 2 (for names of at
-  least four characters). Auto-merge is intentionally one-to-one and will not
-  attach a second member to an account that already has merges; use the manual
-  form for that.
+- **Auto-merge** — only runs when enabled in the settings row *and* a
+  Floodgate username prefix is configured. It looks for Bedrock players whose
+  Java counterpart matches exactly, after stripping the configured prefix and
+  separators, or within an edit distance of 2 (for names of at least four
+  characters). Bedrock accounts are identified by their Floodgate UUID; the
+  prefix is used to strip the username before matching, so a misconfigured
+  prefix produces no candidates instead of fuzzy false positives.
+  Auto-merge is intentionally one-to-one and will not attach a second member
+  to an account that already has merges; use the manual form for that.
 - **Unmerge** — removes the member row. If legacy data had children pointing at
   that member, they are moved up to the group primary first.
 
@@ -362,7 +391,8 @@ per-row rule automatically. Nothing breaks.
 
 `/admin` is protected by credentials from `.env` (`ADMIN_USER` / `ADMIN_PASSWORD`).
 On success the server sets a signed, HttpOnly session cookie (stateless HMAC; set
-`SESSION_SECRET` explicitly in production).
+`SESSION_SECRET` explicitly in production). Failed sign-ins are rate-limited
+(5 attempts per IP/username per 15 minutes) to slow down password guessing.
 
 - **SQL playground** — run a query and see the result as a table. Single
   statements only. `SELECT` / `WITH` / `SHOW` / `DESCRIBE` / `EXPLAIN` run freely;
@@ -376,8 +406,8 @@ On success the server sets a signed, HttpOnly session cookie (stateless HMAC; se
   conflicts with the chosen sort.
 - **Item classification** — inspect and override the `block` / `tool` / `other`
   classification, pin manual choices, and rebuild the lookup table.
-- **Player merges** — manage Java/Bedrock links, toggle auto-merge, inspect
-  candidates, and unmerge accounts.
+- **Player merges** — set the Floodgate username prefix, manage Java/Bedrock
+  links, toggle auto-merge, inspect candidates, and unmerge accounts.
 - **Sync** — run the same head download as `npm run fetch-heads` from the
   browser. The endpoint is `POST /api/admin/heads/sync` and returns counts for
   downloaded / skipped / no-skin / failed. Only one sync can run at a time.
