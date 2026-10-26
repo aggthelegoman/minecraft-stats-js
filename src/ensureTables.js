@@ -1,8 +1,9 @@
 import { pool } from './db.js';
 
-// The app adds two tables on top of the existing stats schema. They are created
-// idempotently at boot so `npm start` works against an already-populated
-// database without a separate migration step.
+// The app adds its own tables on top of the existing stats schema. They are
+// created idempotently at boot so `npm start` works against an already-populated
+// database without a separate migration step. (`item_class` is created by
+// src/itemClass.js because it must match the source collation.)
 //
 // Deliberately NO foreign keys here: the target database may use a different
 // collation than ours (e.g. utf8mb4_general_ci), and MySQL refuses to create a

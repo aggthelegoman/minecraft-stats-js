@@ -1,16 +1,36 @@
 import { pool } from './db.js';
+import { isMissingTable } from './ensureTables.js';
 
-const STAT_TABLES = [
-  'player_stats_custom',
-  'player_stats_mined',
-  'player_stats_used',
-  'player_stats_broken',
-  'player_stats_crafted',
-  'player_stats_dropped',
-  'player_stats_picked_up',
-  'player_stats_killed',
-  'player_stats_killed_by',
-];
+// A merge maps an account (member_uuid) onto the account that owns it
+// (primary_uuid). Merges are kept flat: the primary is never itself a member.
+//
+// MERGE_MAP_SQL turns any player uuid into its primary identity. It is used by
+// the leaderboard / player-page queries so a merged account's stats are summed
+// into the primary instead of disappearing from the site.
+//
+// The recursive walk resolves legacy chains (A -> B -> C) to the ultimate
+// primary. `depth` picks the furthest ancestor for each starting account and
+// also stops a malformed cycle after 64 steps. New merges are flattened by
+// mergePlayers(), so the recursion is normally one level deep.
+export const MERGE_MAP_SQL = `(
+  WITH RECURSIVE merge_tree (start_uuid, uuid, depth) AS (
+    SELECT p.uuid, p.uuid, 0
+      FROM players p
+    UNION ALL
+    SELECT mt.start_uuid, m.primary_uuid, mt.depth + 1
+      FROM merge_tree mt
+      JOIN player_merges m ON m.member_uuid = mt.uuid
+     WHERE mt.depth < 64
+  ),
+  ranked_merge_tree AS (
+    SELECT start_uuid, uuid,
+           ROW_NUMBER() OVER (PARTITION BY start_uuid ORDER BY depth DESC) AS rn
+      FROM merge_tree
+  )
+  SELECT start_uuid AS uuid, uuid AS primary_uuid
+    FROM ranked_merge_tree
+   WHERE rn = 1
+)`;
 
 function isBedrockName(name) {
   return typeof name === 'string' && name.startsWith('.');
@@ -22,40 +42,50 @@ function stripBedrockDot(name) {
 
 function normalizeForMatch(name) {
   if (typeof name !== 'string') return '';
-  let n = stripBedrockDot(name).toLowerCase();
-  // Remove common separators and normalize numbers/underscores
-  n = n.replace(/[_\-\s]+/g, '');
-  // Try to be more flexible with number patterns like 28_12 vs 2812
-  return n;
+  return stripBedrockDot(name).toLowerCase().replace(/[_\-\s]+/g, '');
 }
 
-function isSimilar(a, b) {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  if (a.includes(b) && Math.abs(a.length - b.length) <= 3) return true;
-  if (b.includes(a) && Math.abs(a.length - b.length) <= 3) return true;
-  // Levenshtein-ish simple check for short differences
-  if (Math.abs(a.length - b.length) > 5) return false;
-  let diff = 0;
-  const len = Math.max(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    if (a[i] !== b[i]) diff++;
-    if (diff > 3) return false;
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost);
+    }
+    previous = current;
   }
-  return diff <= 3;
+  return previous[b.length];
+}
+
+// Only fuzzy-match names long enough to make a typo meaningful. Short names are
+// matched exactly (after stripping the Floodgate dot/separators) to avoid
+// merging unrelated players such as "bob" and "bobby".
+function isSimilar(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4) return false;
+  if (Math.abs(a.length - b.length) > 2) return false;
+  return levenshtein(a, b) <= 2;
 }
 
 export async function getMergeSettings() {
-  await pool.query(
-    `INSERT IGNORE INTO merge_settings (id, auto_merge) VALUES (1, 0)`
-  );
-  const [[s]] = await pool.query(`SELECT auto_merge FROM merge_settings WHERE id = 1`);
-  return { auto_merge: Boolean(s?.auto_merge) };
+  try {
+    await pool.query(`INSERT IGNORE INTO merge_settings (id, auto_merge) VALUES (1, 0)`);
+    const [[s]] = await pool.query(`SELECT auto_merge FROM merge_settings WHERE id = 1`);
+    return { auto_merge: Boolean(s?.auto_merge) };
+  } catch (err) {
+    if (isMissingTable(err)) return { auto_merge: false };
+    throw err;
+  }
 }
 
 export async function setAutoMerge(enabled) {
   await pool.query(
-    `INSERT INTO merge_settings (id, auto_merge) VALUES (1, ?) 
+    `INSERT INTO merge_settings (id, auto_merge) VALUES (1, ?)
      ON DUPLICATE KEY UPDATE auto_merge = VALUES(auto_merge)`,
     [enabled ? 1 : 0]
   );
@@ -63,40 +93,80 @@ export async function setAutoMerge(enabled) {
 }
 
 export async function listMerges() {
-  const [rows] = await pool.query(
-    `SELECT m.primary_uuid, m.member_uuid, m.source, m.created_at,
-            p1.name AS primary_name,
-            p2.name AS member_name
-     FROM player_merges m
-     LEFT JOIN players p1 ON p1.uuid = m.primary_uuid
-     LEFT JOIN players p2 ON p2.uuid = m.member_uuid
-     ORDER BY m.created_at DESC`
-  );
-  return rows;
+  try {
+    const [rows] = await pool.query(
+      `SELECT m.primary_uuid, m.member_uuid, m.source, m.created_at,
+              p1.name AS primary_name,
+              p2.name AS member_name
+         FROM player_merges m
+         LEFT JOIN players p1 ON p1.uuid = m.primary_uuid
+         LEFT JOIN players p2 ON p2.uuid = m.member_uuid
+        ORDER BY m.created_at DESC`
+    );
+    return rows;
+  } catch (err) {
+    if (isMissingTable(err)) return [];
+    throw err;
+  }
 }
 
+/** Follow any legacy merge chain to its ultimate primary account. */
 export async function getMergedUuid(uuid) {
-  const [rows] = await pool.query(
-    `SELECT primary_uuid FROM player_merges WHERE member_uuid = ?`,
-    [uuid]
-  );
-  return rows[0]?.primary_uuid || uuid;
+  let current = uuid;
+  const seen = new Set();
+  try {
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const [rows] = await pool.query(
+        `SELECT primary_uuid FROM player_merges WHERE member_uuid = ? LIMIT 1`,
+        [current]
+      );
+      const next = rows[0]?.primary_uuid;
+      if (!next || next === current) break;
+      current = next;
+    }
+  } catch (err) {
+    if (!isMissingTable(err)) throw err;
+  }
+  return current || uuid;
 }
 
 export async function getAllMergedUuids(uuid) {
   const primary = await getMergedUuid(uuid);
-  const [members] = await pool.query(
-    `SELECT member_uuid FROM player_merges WHERE primary_uuid = ?`,
-    [primary]
-  );
-  return [primary, ...members.map((r) => r.member_uuid)];
+  let memberUuids = [];
+  try {
+    // Use the identity map rather than a single-level lookup so legacy chains
+    // (A -> B -> C) still return every account that rolls up to the primary.
+    const [members] = await pool.query(
+      `SELECT map.uuid
+         FROM ${MERGE_MAP_SQL} map
+        WHERE map.primary_uuid = ?
+        ORDER BY map.uuid`,
+      [primary]
+    );
+    memberUuids = members.map((r) => r.uuid);
+  } catch (err) {
+    if (!isMissingTable(err)) throw err;
+  }
+  return [...new Set([primary, ...memberUuids])];
 }
 
 export async function findAutoMergeCandidates() {
-  const [players] = await pool.query(`SELECT uuid, name FROM players ORDER BY name`);
-  const bedrock = players.filter((p) => isBedrockName(p.name)).map((p) => ({ ...p, base: stripBedrockDot(p.name).toLowerCase(), norm: normalizeForMatch(p.name) }));
-  const java = players.filter((p) => !isBedrockName(p.name)).map((p) => ({ ...p, base: p.name.toLowerCase(), norm: normalizeForMatch(p.name) }));
-  
+  let players;
+  try {
+    [players] = await pool.query(`SELECT uuid, name FROM players ORDER BY name`);
+  } catch (err) {
+    if (isMissingTable(err)) return [];
+    throw err;
+  }
+
+  const bedrock = players
+    .filter((p) => isBedrockName(p.name))
+    .map((p) => ({ ...p, base: stripBedrockDot(p.name).toLowerCase(), norm: normalizeForMatch(p.name) }));
+  const java = players
+    .filter((p) => !isBedrockName(p.name))
+    .map((p) => ({ ...p, base: p.name.toLowerCase(), norm: normalizeForMatch(p.name) }));
+
   const javaByBase = new Map();
   const javaByNorm = new Map();
   for (const j of java) {
@@ -105,22 +175,30 @@ export async function findAutoMergeCandidates() {
     if (!javaByNorm.has(j.norm)) javaByNorm.set(j.norm, []);
     javaByNorm.get(j.norm).push(j);
   }
-  
+
   const candidates = [];
   const seen = new Set();
+
   for (const b of bedrock) {
     let matches = javaByBase.get(b.base) || [];
-    if (matches.length === 0) {
+    let match = 'exact';
+
+    if (!matches.length) {
       matches = javaByNorm.get(b.norm) || [];
+      match = 'normalized';
     }
-    if (matches.length === 0) {
-      // fuzzy match
-      for (const j of java) {
-        if (isSimilar(j.norm, b.norm) || isSimilar(j.base, b.base)) {
-          matches.push(j);
-        }
-      }
+
+    if (!matches.length) {
+      match = 'fuzzy';
+      matches = java
+        .filter((j) => isSimilar(j.norm, b.norm) || isSimilar(j.base, b.base))
+        .sort(
+          (x, y) =>
+            levenshtein(x.norm, b.norm) - levenshtein(y.norm, b.norm) ||
+            x.name.localeCompare(y.name)
+        );
     }
+
     for (const j of matches) {
       const key = `${j.uuid}:${b.uuid}`;
       if (seen.has(key)) continue;
@@ -131,9 +209,12 @@ export async function findAutoMergeCandidates() {
         java_uuid: j.uuid,
         java_name: j.name,
         base_name: stripBedrockDot(b.name),
+        match,
+        distance: match === 'fuzzy' ? levenshtein(j.norm, b.norm) : 0,
       });
     }
   }
+
   return candidates;
 }
 
@@ -142,69 +223,127 @@ export async function applyAutoMerges() {
   if (!settings.auto_merge) {
     throw new Error('Auto-merge is disabled. Enable it in the admin panel first.');
   }
-  
+
   const candidates = await findAutoMergeCandidates();
-  const [existing] = await pool.query(`SELECT member_uuid FROM player_merges`);
-  const existingSet = new Set(existing.map((r) => r.member_uuid));
-  
-  let merged = 0;
+  let existing;
+  try {
+    [existing] = await pool.query(`SELECT primary_uuid, member_uuid FROM player_merges`);
+  } catch (err) {
+    if (isMissingTable(err)) throw new Error('The player_merges table does not exist.');
+    throw err;
+  }
+
+  const members = new Set(existing.map((r) => r.member_uuid));
+  const primaries = new Set(existing.map((r) => r.primary_uuid));
+
+  // Candidates are generated per Bedrock player with the best match first.
+  // Auto-merge is intentionally one-to-one and never adds a second member to an
+  // account that already has merges; use the manual merge form for that.
+  const byBedrock = new Map();
   for (const c of candidates) {
-    if (existingSet.has(c.bedrock_uuid) || existingSet.has(c.java_uuid)) continue;
+    if (!byBedrock.has(c.bedrock_uuid)) byBedrock.set(c.bedrock_uuid, c);
+  }
+
+  let merged = 0;
+  for (const c of byBedrock.values()) {
+    if (members.has(c.bedrock_uuid) || members.has(c.java_uuid)) continue;
+    if (primaries.has(c.java_uuid) || primaries.has(c.bedrock_uuid)) continue;
+
     try {
-      await pool.query(
+      const [res] = await pool.query(
         `INSERT IGNORE INTO player_merges (primary_uuid, member_uuid, source) VALUES (?, ?, 'auto')`,
         [c.java_uuid, c.bedrock_uuid]
       );
-      merged++;
-    } catch (e) {
-      console.error('merge error', e.message);
+      if (res.affectedRows) {
+        merged += 1;
+        members.add(c.bedrock_uuid);
+        primaries.add(c.java_uuid);
+      }
+    } catch (err) {
+      console.error('merge error', err.message);
     }
   }
+
   return { merged, candidates: candidates.length };
 }
 
 export async function mergePlayers(primaryUuid, memberUuid, source = 'manual') {
+  if (!primaryUuid || !memberUuid) throw new Error('Both accounts are required');
   if (primaryUuid === memberUuid) throw new Error('Cannot merge a player with themselves');
-  
-  // Don't merge if member is already merged
-  const [[existingMember]] = await pool.query(
-    `SELECT primary_uuid FROM player_merges WHERE member_uuid = ?`,
-    [memberUuid]
-  );
-  if (existingMember) throw new Error('Member player is already merged into another account');
-  
-  // If primary is already a member of someone else, merge into their primary
+
   const primaryResolved = await getMergedUuid(primaryUuid);
-  
-  await pool.query(
-    `INSERT INTO player_merges (primary_uuid, member_uuid, source) VALUES (?, ?, ?)`,
-    [primaryResolved, memberUuid, source]
-  );
-  
-  // If member was primary of other merges, re-point them
-  await pool.query(
-    `UPDATE player_merges SET primary_uuid = ? WHERE primary_uuid = ?`,
-    [primaryResolved, memberUuid]
-  );
-  
-  return { primary_uuid: primaryResolved, member_uuid: memberUuid };
+  if (primaryResolved === memberUuid) {
+    throw new Error('Cannot merge a player into one of its own merged accounts');
+  }
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [[existingMember]] = await conn.query(
+      `SELECT primary_uuid FROM player_merges WHERE member_uuid = ? LIMIT 1 FOR UPDATE`,
+      [memberUuid]
+    );
+    if (existingMember) throw new Error('Member player is already merged into another account');
+
+    // If the member was itself the primary of other merges (legacy data),
+    // re-point those accounts to the new primary before making it a member.
+    await conn.query(
+      `UPDATE player_merges SET primary_uuid = ? WHERE primary_uuid = ?`,
+      [primaryResolved, memberUuid]
+    );
+
+    await conn.query(
+      `INSERT INTO player_merges (primary_uuid, member_uuid, source) VALUES (?, ?, ?)`,
+      [primaryResolved, memberUuid, source === 'auto' ? 'auto' : 'manual']
+    );
+
+    await conn.commit();
+    return { primary_uuid: primaryResolved, member_uuid: memberUuid };
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {
+      // Connection already broken; releasing it discards the transaction.
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function unmergePlayer(memberUuid) {
-  // Re-point any members that were under this member (if it was primary)
-  const [children] = await pool.query(
-    `SELECT member_uuid FROM player_merges WHERE primary_uuid = ?`,
-    [memberUuid]
-  );
-  for (const c of children) {
-    await pool.query(
-      `UPDATE player_merges SET primary_uuid = (SELECT pm2.primary_uuid FROM (SELECT primary_uuid FROM player_merges WHERE member_uuid = ?) pm2) WHERE member_uuid = ?`,
-      [memberUuid, c.member_uuid]
-    ).catch(async () => {
-      // fallback: just delete and let them be unmerged
-      await pool.query(`DELETE FROM player_merges WHERE member_uuid = ?`, [c.member_uuid]);
-    });
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [[row]] = await conn.query(
+      `SELECT primary_uuid FROM player_merges WHERE member_uuid = ? LIMIT 1 FOR UPDATE`,
+      [memberUuid]
+    );
+    if (!row) {
+      await conn.commit();
+      return { unmerged: false };
+    }
+
+    // Legacy safety: if anything was still pointing at this member as its
+    // primary, move it up to the group primary.
+    await conn.query(
+      `UPDATE player_merges SET primary_uuid = ? WHERE primary_uuid = ?`,
+      [row.primary_uuid, memberUuid]
+    );
+
+    const [res] = await conn.query(`DELETE FROM player_merges WHERE member_uuid = ?`, [memberUuid]);
+    await conn.commit();
+    return { unmerged: res.affectedRows > 0 };
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch {
+      // Connection already broken; releasing it discards the transaction.
+    }
+    throw err;
+  } finally {
+    conn.release();
   }
-  await pool.query(`DELETE FROM player_merges WHERE member_uuid = ?`, [memberUuid]);
-  return { unmerged: true };
 }

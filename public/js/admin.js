@@ -229,11 +229,14 @@ function renderMergesView(container) {
       showError(err.message);
       return;
     }
-    autoToggle.querySelector('input').checked = Boolean(data.settings.auto_merge);
-    autoToggle.querySelector('input').onchange = async () => {
+    const autoCheckbox = autoToggle.querySelector('input');
+    autoCheckbox.checked = Boolean(data.settings.auto_merge);
+    autoCheckbox.onchange = async () => {
+      const next = autoCheckbox.checked;
       try {
-        await api('/merges/settings', { method: 'POST', body: { auto_merge: autoToggle.querySelector('input').checked } });
+        await api('/merges/settings', { method: 'POST', body: { auto_merge: next } });
       } catch (err) {
+        autoCheckbox.checked = !next; // keep the UI in sync with the server
         showError(err.message);
       }
     };
@@ -250,7 +253,7 @@ function renderMergesView(container) {
             await api('/merges', { method: 'POST', body: { primary_uuid: c.java_uuid, member_uuid: c.bedrock_uuid } });
             load();
           } catch (err) { showError(err.message); }
-        } }, 'Merge Java → Bedrock')))
+        } }, 'Merge Bedrock into Java')))
       );
       candidatesEl.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Java player'), h('th', {}, 'Bedrock player'), h('th', {}, 'Action'))),
@@ -603,18 +606,28 @@ function renderConsole() {
   const sqlView = h('div', {});
   const itemsView = h('div', {});
   const mergesView = h('div', {});
+  const syncView = h('div', {});
   const view = h('div', {});
 
   const tabs = h('div', { class: 'tabs' },
     h('button', { class: 'active', type: 'button', onclick: () => showTab('sql') }, 'SQL playground'),
     h('button', { type: 'button', onclick: () => showTab('items') }, 'Item classification'),
-    h('button', { type: 'button', onclick: () => showTab('merges') }, 'Player merges'));
+    h('button', { type: 'button', onclick: () => showTab('merges') }, 'Player merges'),
+    h('button', { type: 'button', onclick: () => showTab('sync') }, 'Sync'));
+
+  const TAB_ORDER = ['sql', 'items', 'merges', 'sync'];
 
   function showTab(which) {
     [...tabs.children].forEach((btn, i) => {
-      btn.classList.toggle('active', (i === 0) === (which === 'sql') || (i === 1) === (which === 'items') || (i === 2) === (which === 'merges'));
+      btn.classList.toggle('active', TAB_ORDER[i] === which);
     });
-    view.replaceChildren(which === 'sql' ? sqlView : which === 'items' ? itemsView : mergesView);
+    if (which === 'sync') renderSyncView(syncView);
+    const selected =
+      which === 'items' ? itemsView
+      : which === 'merges' ? mergesView
+      : which === 'sync' ? syncView
+      : sqlView;
+    view.replaceChildren(selected);
   }
 
   app.replaceChildren(
@@ -629,6 +642,65 @@ function renderConsole() {
   renderItemsView(itemsView);
   renderMergesView(mergesView);
   showTab('sql');
+}
+
+function renderSyncView(container) {
+  const allowDefault = h('input', { type: 'checkbox' });
+  const resultEl = h('p', { class: 'hint', style: 'margin-top:0.75rem' });
+
+  const missingBtn = h('button', { class: 'btn primary', type: 'button' }, 'Sync Missing Heads');
+  const forceBtn = h('button', { class: 'btn', type: 'button' }, 'Force Sync All Heads');
+
+  async function runSync(force, button) {
+    missingBtn.disabled = true;
+    forceBtn.disabled = true;
+    const original = button.textContent;
+    button.textContent = 'Syncing…';
+    resultEl.className = 'hint';
+    resultEl.textContent = force ? 'Re-downloading every player head…' : 'Downloading missing player heads…';
+
+    try {
+      const res = await api('/heads/sync', {
+        method: 'POST',
+        body: { force, allowDefault: allowDefault.checked },
+      });
+      resultEl.textContent =
+        `Done. ${res.downloaded} downloaded, ${res.skipped} skipped, ` +
+        `${res.noSkin} without a skin, ${res.failed} failed.`;
+      if (res.errors?.length) {
+        resultEl.textContent += ` First error: ${res.errors[0].name} — ${res.errors[0].error}`;
+      }
+    } catch (err) {
+      resultEl.className = 'error';
+      resultEl.textContent = `Sync failed: ${err.message}`;
+    } finally {
+      button.textContent = original;
+      missingBtn.disabled = false;
+      forceBtn.disabled = false;
+    }
+  }
+
+  missingBtn.addEventListener('click', () => runSync(false, missingBtn));
+  forceBtn.addEventListener('click', () => runSync(true, forceBtn));
+
+  container.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', {}, 'Player Head Sync'),
+        h('div', { class: 'card-sub' }, 'Download and refresh player head images')
+      ),
+      h('div', { class: 'card-body' },
+        h('p', {}, 'Java players are fetched from mc-heads.net. Bedrock/Floodgate players use the GeyserMC API and only get a head if Geyser stored a converted skin for them.'),
+        h('label', { class: 'check', style: 'display:flex;gap:0.5rem;align-items:center;margin-top:0.75rem' },
+          allowDefault,
+          ' Cache default Steve/Alex skins for Bedrock players when no real skin is available'
+        ),
+        h('div', { class: 'admin-actions', style: 'margin-top:1rem' }, missingBtn, forceBtn),
+        resultEl,
+        h('p', { class: 'hint', style: 'margin-top:0.75rem' }, 'Heads are cached in the player_skins directory. When on-demand fetching is enabled (the default), missing heads are also fetched when a player page is first viewed.')
+      )
+    )
+  );
 }
 
 function renderSqlView(container) {

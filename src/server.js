@@ -7,7 +7,7 @@ import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
 import { ensureAppTables } from './ensureTables.js';
 import { initItemClass } from './itemClass.js';
-import { isBedrockName, fetchBedrockHead } from './skins.js';
+import { isBedrockName, fetchBedrockHead, fetchJavaHead, HEAD_NAME_RE } from './skins.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -38,26 +38,18 @@ app.use(
 // come from the GeyserMC Global API, and only if Geyser stored a converted skin
 // for them; see src/skins.js.
 const HEAD_FILE_RE = /^(.+)_head\.png$/;
-const HEAD_NAME_RE = /^[A-Za-z0-9_.\- ]{1,32}$/;
 const headsInFlight = new Set();
-const MAX_HEAD_BYTES = 512 * 1024;
-
-async function fetchJavaHeadPng(name) {
-  const response = await fetch(`https://mc-heads.net/head/${encodeURIComponent(name)}/64`, {
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!response.ok) return null;
-  const buf = Buffer.from(await response.arrayBuffer());
-  if (buf.length === 0 || buf.length > MAX_HEAD_BYTES) return null;
-  return buf;
-}
 
 async function fetchHeadPng({ name, uuid }) {
   if (isBedrockName(name)) {
-    const head = await fetchBedrockHead(uuid, { allowDefault: config.skins.bedrockAllowDefault });
+    // Bedrock/Floodgate players only have a skin if Geyser converted and
+    // stored one when they joined. See src/skins.js for the limitations.
+    const head = await fetchBedrockHead(uuid, {
+      allowDefault: config.skins.bedrockAllowDefault,
+    });
     return head ? head.headPng : null;
   }
-  return fetchJavaHeadPng(name);
+  return fetchJavaHead(name, { size: 64 });
 }
 
 app.get('/skins/:file', async (req, res, next) => {

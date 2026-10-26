@@ -32,6 +32,7 @@ import {
   ensureItemClassTable,
 } from '../itemClass.js';
 import { listItems, classifyItems, setPinned, ITEM_FILTERS, CLASS_CHOICES } from '../itemAdmin.js';
+import { syncHeads, isHeadSyncRunning } from '../headSync.js';
 
 export const adminRouter = express.Router();
 
@@ -169,6 +170,32 @@ adminRouter.post('/item-class/rebuild', async (_req, res, next) => {
     await ensureItemClassTable();
     const { rows, ms } = await rebuildItemClass();
     res.json({ rebuilt: true, rows, ms, ...itemClassStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err.sqlMessage || err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// player head sync
+// ---------------------------------------------------------------------------
+
+adminRouter.get('/heads/sync', (_req, res) => {
+  res.json({ running: isHeadSyncRunning() });
+});
+
+adminRouter.post('/heads/sync', async (req, res) => {
+  try {
+    if (isHeadSyncRunning()) {
+      return res.status(409).json({ error: 'A head sync is already running.' });
+    }
+    const result = await syncHeads({
+      force: Boolean(req.body?.force),
+      allowDefault:
+        req.body?.allowDefault === undefined
+          ? config.skins.bedrockAllowDefault
+          : Boolean(req.body.allowDefault),
+    });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.sqlMessage || err.message });
   }

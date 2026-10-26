@@ -7,9 +7,10 @@ ingestion) and presents leaderboards, per-player pages and datapack features in 
 fast, themable, dependency-light web app.
 
 This project **only replaces the presentation layer** (the original was a Python
-Streamlit app). The database schema and the Python ingestion are unchanged, apart
-from one new table (`player_advancements`) that stores a flattened copy of
-`world/advancements/<uuid>.json`.
+Streamlit app). The ingestion tables are unchanged. The app adds a small set of
+its own tables, including `player_advancements` (a flattened copy of
+`world/advancements/<uuid>.json`), `custom_leaderboards`, `item_class`,
+`player_merges`, and `merge_settings`.
 
 - Backend: Node.js + Express, `mysql2` (prepared statements only)
 - Frontend: vanilla JavaScript, no framework, no build step
@@ -26,6 +27,9 @@ from one new table (`player_advancements`) that stores a flattened copy of
   - Kill / Death Ratio (PvP + overall, in one table)
   - Achievements earned (per player)
   - Achievements by popularity (click a header to flip rarest / most common)
+- **Merged accounts**: link a Java and a Bedrock/Floodgate account (manually or
+  with the auto-matcher). Player pages and built-in leaderboards combine the
+  accounts' stats, achievements, and play time instead of hiding the member.
 - **Advancements**: every advancement earned by at least one player, with the
   number of players who have it. Filter by type (achievements / datapack
   features / recipes) and by source namespace, search by id, sort and paginate.
@@ -38,15 +42,20 @@ from one new table (`player_advancements`) that stores a flattened copy of
   **Advancements** tab listing the advancements that player has earned, and
   recent achievements. Clicking any advancement row (on the player page or in
   the recent-achievements list) opens the list of everyone who earned it.
-  The `used` category is split into three tabs — **Blocks Placed**, **Tools &
-  Gear** and **Other Items Used** (see below).
+  Clicking a stat row opens a top-players dialog for that stat, with merged
+  accounts already combined. The `used` category is split into three tabs —
+  **Blocks Placed**, **Tools & Gear** and **Other Items Used** (see below).
+- **Merged player pages**: when a player has merged accounts, checkboxes let you
+  include/exclude each one; every tab and count uses the selected accounts. The
+  all-server top-player dialog for a stat still includes every account.
 - **Datapack Features**: tutorial/toggle "advancements" from datapacks are shown
   here instead of polluting the achievement leaderboards.
 - **Theming**: light/dark following `prefers-color-scheme`, with a manual toggle
   remembered in `localStorage`. All colours are CSS custom properties in one
   block at the top of `public/css/styles.css` for easy re-theming.
 - **Admin page** (`/admin`, behind a login): run ad-hoc SQL and promote a query
-  into a saved leaderboard that then appears on the public site.
+  into a saved leaderboard, manage player merges, rebuild item classification,
+  and sync player heads.
 - **Responsive** layout.
 
 ---
@@ -67,10 +76,12 @@ npm install
 npm start                 # http://localhost:3000
 ```
 
-The app creates its own two tables (`player_advancements`,
-`custom_leaderboards`) automatically at startup, so pointing `.env` at an
-existing stats database is enough. `npm run db:init` is only needed to create a
-brand-new database (or use `npm run db:reset` for a scratch database).
+The app creates its own tables (`player_advancements`, `custom_leaderboards`,
+`item_class`, `player_merges`, `merge_settings`) automatically at startup, so
+pointing `.env` at an existing stats database is enough. `npm run db:init` is
+only needed to create a brand-new database (or use `npm run db:reset` for a
+scratch database). If a table cannot be created, the related feature degrades
+gracefully instead of taking the site down.
 
 > **Player timestamps:** the stats ingestion stamps `players.first_seen` when it
 > first inserts a row and `players.last_seen` every time it imports stats.
@@ -152,10 +163,10 @@ npm run db:reset      # drop + recreate schema, then seed
 
 ## Database
 
-Existing tables used read-only: `players`, `player_stats`, and the nine
-`player_stats_*` category tables.
+Ingestion-owned tables (the web app only reads these): `players`,
+`player_stats`, and the nine `player_stats_*` category tables.
 
-New tables created by this app:
+App-owned tables:
 
 ```
 player_advancements(
@@ -169,12 +180,52 @@ custom_leaderboards(
   id, slug, title, description, sql_text, columns_json,
   created_at, updated_at, UNIQUE(slug)
 )
+
+item_class(stat_key, cls, source, pinned, updated_at)
+
+player_merges(
+  id, primary_uuid, member_uuid,
+  source ENUM('auto','manual'), created_at,
+  UNIQUE(member_uuid), KEY(primary_uuid)
+)
+
+merge_settings(id, auto_merge)
 ```
 
-Both are created with `CREATE TABLE IF NOT EXISTS` at startup (and by
+All are created with `CREATE TABLE IF NOT EXISTS` at startup (and by
 `npm run db:init`). `player_advancements` deliberately has no foreign key:
 existing `players` tables may use a different collation, and MariaDB rejects a
 foreign key across mismatched `CHAR` collations.
+
+### Player merges
+
+A merge maps a secondary account (`member_uuid`) onto the account that owns it
+(`primary_uuid`). The primary is never itself a member, so merging an account
+that already owns children into another account moves those children up to the
+new primary. Merges are managed on the **Player merges** tab of `/admin`:
+
+- **Manual merge** — pick any two players. The server rejects self-merges,
+  duplicate members, and cycles.
+- **Auto-merge** — only runs when enabled in the settings row. It looks for
+  Bedrock names (leading dot) whose Java counterpart matches exactly, after
+  stripping separators/dot, or within an edit distance of 2 (for names of at
+  least four characters). Auto-merge is intentionally one-to-one and will not
+  attach a second member to an account that already has merges; use the manual
+  form for that.
+- **Unmerge** — removes the member row. If legacy data had children pointing at
+  that member, they are moved up to the group primary first.
+
+Merged stats are aggregated in SQL through `MERGE_MAP_SQL` (`src/playerMerges.js`):
+player pages sum the primary + selected members, while per-stat top-player
+dialogs and the built-in leaderboards sum every account in the group and count
+distinct identities for "number of players" columns. Custom leaderboards are
+arbitrary SQL, so they cannot be aggregated automatically; the API hides member
+rows where it can (a top-level `FROM players p`) to avoid duplicates, and leaves
+`UNION` queries unchanged. Write merge-aware custom SQL against `player_merges`
+if you need exact aggregation there.
+
+If the merge tables are missing or cannot be created, leaderboards fall back to
+non-merged queries and player pages still work with individual accounts.
 
 `kind` is decided at ingest time by `config/advancement-classification.json`
 (see below). Recipes (`*:recipes/**`) are not stored — they are auto-unlocked and
@@ -323,6 +374,13 @@ On success the server sets a signed, HttpOnly session cookie (stateless HMAC; se
   sort/pagination. Results are wrapped as `SELECT * FROM (<your sql>) t`, so a
   saved query must **not** contain a semicolon or a trailing `ORDER BY` that
   conflicts with the chosen sort.
+- **Item classification** — inspect and override the `block` / `tool` / `other`
+  classification, pin manual choices, and rebuild the lookup table.
+- **Player merges** — manage Java/Bedrock links, toggle auto-merge, inspect
+  candidates, and unmerge accounts.
+- **Sync** — run the same head download as `npm run fetch-heads` from the
+  browser. The endpoint is `POST /api/admin/heads/sync` and returns counts for
+  downloaded / skipped / no-skin / failed. Only one sync can run at a time.
 
 ### Ingesting advancements
 

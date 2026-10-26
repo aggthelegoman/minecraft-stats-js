@@ -81,12 +81,15 @@ function headImg(name, size = 24) {
 }
 
 let _mergedSet = null;
+let _mergedSummary = [];
 async function loadMergedSet() {
   if (_mergedSet) return _mergedSet;
   try {
     const d = await api('/merges/summary');
-    _mergedSet = new Set((d.merged || []).map(m => m.primary));
+    _mergedSummary = d.merged || [];
+    _mergedSet = new Set(_mergedSummary.map((m) => m.primary));
   } catch {
+    _mergedSummary = [];
     _mergedSet = new Set();
   }
   return _mergedSet;
@@ -113,21 +116,28 @@ function clearApp() {
 // A lightweight modal dialog. Returns the overlay element; the caller fills in
 // the content. Closes on backdrop click or Escape.
 function openModal(title, bodyEl) {
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
   const close = () => {
     overlay.remove();
     document.removeEventListener('keydown', onKey);
   };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
 
-  const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } },
-    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
-      h('div', { class: 'modal-head' },
-        h('h2', {}, title),
-        h('button', { class: 'modal-close', type: 'button', 'aria-label': 'Close', onclick: close }, '✕')
-      ),
-      h('div', { class: 'modal-body' }, bodyEl)
-    )
+  const modal = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+    h('div', { class: 'modal-head' },
+      h('h2', {}, title),
+      h('button', { class: 'modal-close', type: 'button', 'aria-label': 'Close', onclick: close }, '✕')
+    ),
+    h('div', { class: 'modal-body' }, bodyEl)
   );
+
+  // Any player/advancement link inside the modal navigates the page, so close
+  // the dialog first instead of leaving it floating over the new view.
+  modal.addEventListener('click', (e) => {
+    if (e.target.closest('a[href]')) close();
+  });
+
+  const overlay = h('div', { class: 'modal-overlay', onclick: (e) => { if (e.target === overlay) close(); } }, modal);
+  overlay.closeModal = close;
   document.addEventListener('keydown', onKey);
   document.body.append(overlay);
   return overlay;
@@ -382,52 +392,42 @@ async function renderPlayers(app, query) {
 async function renderPlayer(app, name, query) {
   setNav('players');
   await loadMergedSet();
-  
-  let mergedInfo = null;
-  try {
-    const m = await api('/merges/summary');
-    mergedInfo = (m.merged || []).find(x => x.primary === name || x.members?.includes(name));
-  } catch {}
-  const isPrimaryMerged = mergedInfo && mergedInfo.primary === name;
-  const primary = isPrimaryMerged ? mergedInfo.primary : name;
-  const members = isPrimaryMerged ? (mergedInfo.members || []) : [];
-  const allAccounts = [primary, ...members];
-  
-  // Get selected accounts from query or default to all
-  let selected = query.sel ? query.sel.split(',').filter(Boolean) : allAccounts;
-  if (selected.length === 0) selected = allAccounts;
-  
-  // For API call, if showing subset of merged accounts
-  let endpoint;
-  if (isPrimaryMerged && selected.length < allAccounts.length) {
-    // Fetch each selected account and merge client-side? Or use first selected with merge=0 and sum others
-    // Easier: fetch primary with merge considering selected
-    endpoint = `/players/${encodeURIComponent(selected[0])}?merge=0`;
-  } else if (isPrimaryMerged && selected.length === allAccounts.length) {
-    endpoint = `/players/${encodeURIComponent(primary)}`;
-  } else {
-    endpoint = `/players/${encodeURIComponent(name)}`;
-  }
-  
-  const data = await api(endpoint);
+
+  const nameLower = name.toLowerCase();
+  const mergedInfo = _mergedSummary.find(
+    (x) =>
+      String(x.primary).toLowerCase() === nameLower ||
+      (x.members || []).some((m) => String(m).toLowerCase() === nameLower)
+  ) || null;
+
+  const primary = mergedInfo?.primary || name;
+  const members = mergedInfo?.members || [];
+  const allAccounts = [...new Set([primary, ...members])];
+  const isMerged = Boolean(mergedInfo);
+
+  // `sel` is a comma-separated list of account names. Unknown/removed accounts
+  // are dropped, and an empty selection means "all accounts".
+  let selected = String(query.sel || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const selectedKeys = new Set(selected.map((s) => s.toLowerCase()));
+  selected = allAccounts.filter((account) => selectedKeys.has(account.toLowerCase()));
+  if (!selected.length) selected = allAccounts.slice();
+
+  const selectedParam = selected.length < allAccounts.length ? selected.join(',') : '';
+  const withAccounts = (params = new URLSearchParams()) => {
+    if (selectedParam) params.set('accounts', selectedParam);
+    return params;
+  };
+  const withQuery = (path, params) => {
+    const qs = params.toString();
+    return qs ? `${path}?${qs}` : path;
+  };
+
+  const profileParams = withAccounts();
+  const data = await api(withQuery(`/players/${encodeURIComponent(primary)}`, profileParams));
   const p = data.player;
-  
-  // If multiple accounts selected and not all, we need to aggregate
-  if (isPrimaryMerged && selected.length > 1 && selected.length < allAccounts.length) {
-    const results = await Promise.all(selected.map(a => api(`/players/${encodeURIComponent(a)}?merge=0`)));
-    // Aggregate categories
-    const catMap = new Map();
-    for (const r of results) {
-      for (const c of r.categories || []) {
-        catMap.set(c.category, (catMap.get(c.category) || 0) + Number(c.count || 0));
-      }
-    }
-    data.categories = Array.from(catMap.entries()).map(([category, count]) => ({ category, count }));
-    data.achievements = { count: results.reduce((s,r)=>s+Number(r.achievements?.count||0),0), recent: results[0]?.achievements?.recent || [] };
-    data.features = { count: results.reduce((s,r)=>s+Number(r.features?.count||0),0) };
-  } else if (isPrimaryMerged && selected.length === 1 && selected[0] !== primary) {
-    // viewing just member
-  }
 
   const categories = data.categories.map((c) => c.category);
   const tabs = [...categories, 'advancements'];
@@ -442,32 +442,38 @@ async function renderPlayer(app, name, query) {
     )
   );
 
-  const merged = isPrimaryMerged;
-
   const header = h('div', { class: 'player-header' },
     headImg(p.name, 64),
     h('div', {},
-      h('h1', {}, merged ? [p.name, ' ', h('img', { src: '/assets/merge.svg', alt: 'merged', style: 'width:1em;height:1em;vertical-align:middle' })] : p.name),
+      h('h1', {}, isMerged
+        ? [p.name, ' ', h('img', { src: '/assets/merge.svg', alt: 'merged', style: 'width:1em;height:1em;vertical-align:middle' })]
+        : p.name),
       h('p', { class: 'muted' },
         `First tracked ${p.first_seen || '—'} · Last synced ${p.last_seen || '—'}`
       ),
-      isPrimaryMerged ? h('div', { style: 'margin-top:0.75rem' },
+      isMerged ? h('div', { style: 'margin-top:0.75rem' },
         h('div', { class: 'muted', style: 'margin-bottom:0.4rem' }, 'Include accounts:'),
         h('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
-          allAccounts.map(acc => {
-            const cb = h('label', { style: 'display:flex;align-items:center;gap:0.4rem;cursor:pointer' },
-              h('input', { type: 'checkbox', checked: selected.includes(acc), onchange: (e) => {
-                const newSel = allAccounts.filter(a => {
-                  if (a === acc) return e.target.checked;
-                  return selected.includes(a);
+          allAccounts.map((acc) => h('label', { style: 'display:flex;align-items:center;gap:0.4rem;cursor:pointer' },
+            h('input', {
+              type: 'checkbox',
+              checked: selected.includes(acc),
+              onchange: (e) => {
+                const newSel = allAccounts.filter((a) =>
+                  a === acc ? e.target.checked : selected.includes(a)
+                );
+                if (newSel.length === 0) {
+                  e.target.checked = true;
+                  return;
+                }
+                setQuery({
+                  sel: newSel.length === allAccounts.length ? null : newSel.join(','),
+                  page: '1',
                 });
-                if (newSel.length === 0) { e.target.checked = true; return; }
-                setQuery({ sel: newSel.join(','), page: '1' });
-              }}),
-              acc
-            );
-            return cb;
-          })
+              },
+            }),
+            acc
+          ))
         )
       ) : null
     )
@@ -492,7 +498,8 @@ async function renderPlayer(app, name, query) {
     if (query.dir) params.set('dir', query.dir);
     if (query.q) params.set('q', query.q);
     if (query.kind) params.set('kind', query.kind);
-    const advData = await api(`/players/${encodeURIComponent(name)}/advancements?${params}`);
+    withAccounts(params);
+    const advData = await api(withQuery(`/players/${encodeURIComponent(primary)}/advancements`, params));
 
     const cols = [
       { key: 'advancement', label: 'Advancement', numeric: false },
@@ -549,19 +556,30 @@ async function renderPlayer(app, name, query) {
     const params = new URLSearchParams({ page: query.page || '1', pageSize: query.pageSize || '50' });
     if (query.sort) params.set('sort', query.sort);
     if (query.dir) params.set('dir', query.dir);
-    const statsData = await api(`/players/${encodeURIComponent(name)}/stats/${activeTab}?${params}`);
+    withAccounts(params);
+    const statsData = await api(
+      withQuery(`/players/${encodeURIComponent(primary)}/stats/${activeTab}`, params)
+    );
 
     const thead = h('thead', {}, h('tr', {},
       h('th', { class: 'sortable' }, 'Statistic', h('span', { class: 'arrow' }, statsData.sort === 'key' ? (statsData.dir === 'asc' ? '▲' : '▼') : '')),
       h('th', { class: 'sortable num' }, 'Value', h('span', { class: 'arrow' }, statsData.sort === 'value' ? (statsData.dir === 'asc' ? '▲' : '▼') : ''))
     ));
 
-    const bodyRows = statsData.rows.map((r) =>
-      h('tr', {},
-        h('td', { class: 'mono' }, prettifyId(r.stat_key)),
+    const bodyRows = statsData.rows.map((r) => {
+      const label = prettifyId(r.stat_key);
+      const tr = h('tr', { class: 'clickable', title: `View leaderboard for ${label}` },
+        h('td', { class: 'mono' }, label),
         h('td', { class: 'num' }, Number(r.stat_value).toLocaleString())
-      )
-    );
+      );
+      tr.addEventListener('click', () => {
+        // Try to open a leaderboard view for this stat
+        // For many stats, we can search in leaderboards or just show info
+        // Navigate to advancements-like view? Or create a simple modal showing top players
+        showStatLeaderboard(r.stat_key, label, activeTab);
+      });
+      return tr;
+    });
 
     const card = h('div', { class: 'card' },
       categoryTabs,
@@ -1017,3 +1035,43 @@ async function init() {
 }
 
 init();
+
+
+async function showStatLeaderboard(statKey, displayName, category) {
+  const title = `${displayName} — Leaderboard`;
+  const body = h('div', { class: 'loading' }, 'Loading…');
+  openModal(title, body);
+
+  try {
+    const params = new URLSearchParams({ stat_key: statKey, limit: '100' });
+    if (category) params.set('category', category);
+    const data = await api(`/stats/leaderboard?${params.toString()}`);
+
+    if (data.rows && data.rows.length) {
+      const thead = h('thead', {}, h('tr', {},
+        h('th', {}, 'Rank'),
+        h('th', {}, 'Player'),
+        h('th', { class: 'num' }, 'Value')
+      ));
+      const tbody = h('tbody', {}, data.rows.map((r, i) => {
+        const name = r.player || r.name || '—';
+        return h('tr', {},
+          h('td', { class: 'num' }, i + 1),
+          h('td', {}, h('span', { class: 'player-cell' }, headImg(name), playerLink(name))),
+          h('td', { class: 'num' }, Number(r.stat_value || r.value || 0).toLocaleString())
+        );
+      }));
+
+      body.replaceChildren(
+        h('p', { class: 'hint' }, data.merge_aware
+          ? `Top ${data.rows.length} players, combined across merged accounts.`
+          : `Top ${data.rows.length} players.`),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'data' }, thead, tbody))
+      );
+    } else {
+      body.replaceChildren(h('div', { class: 'empty' }, 'No data available.'));
+    }
+  } catch (err) {
+    body.replaceChildren(h('div', { class: 'error' }, err.message));
+  }
+}

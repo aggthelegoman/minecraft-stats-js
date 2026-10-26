@@ -1,6 +1,7 @@
 -- Schema for the Minecraft stats web app.
 -- Matches the existing tables produced by the RooByteNet "Minecraft-Statistics-to-MySQL"
--- ingestion, plus one new table (player_advancements) for this web app.
+-- ingestion, plus the app-owned tables (player_advancements, custom_leaderboards,
+-- item_class, player_merges, merge_settings).
 --
 -- Safe to run repeatedly (IF NOT EXISTS). Use `npm run db:reset` to drop and rebuild.
 
@@ -203,5 +204,27 @@ CREATE TABLE IF NOT EXISTS item_class (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (stat_key),
   KEY idx_item_class_cls (cls)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Player merges connect a secondary account (usually a Bedrock/Floodgate name
+-- with a leading dot) to the primary account that represents it on the site.
+-- Merges are kept flat: primary_uuid is never itself a member_uuid. Stats,
+-- achievements, and leaderboards are aggregated across the primary + members.
+CREATE TABLE IF NOT EXISTS player_merges (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  primary_uuid CHAR(36)        NOT NULL,
+  member_uuid  CHAR(36)        NOT NULL,
+  source       ENUM('auto','manual') NOT NULL DEFAULT 'manual',
+  created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_player_merge_member (member_uuid),
+  KEY idx_player_merge_primary (primary_uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- A single-row settings table. auto_merge controls the one-to-one Java/Bedrock
+-- matching action in the admin console; manual merges always work.
+CREATE TABLE IF NOT EXISTS merge_settings (
+  id         TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  auto_merge TINYINT(1)       NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

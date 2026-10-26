@@ -9,6 +9,37 @@
 // Only column keys declared in `columns` may be used for sorting, so no user input ever
 // reaches the SQL text.
 
+import { MERGE_MAP_SQL } from './playerMerges.js';
+import { ITEM_CLASS, itemClassExpression } from './usedGroups.js';
+
+// Each `build(opts, ctx)` receives `ctx.merges` and `ctx.lookup`. The API retries
+// with those disabled when an optional table (player_merges / item_class) is
+// missing, so a half-migrated database still renders useful empty pages rather
+// than 500s.
+const usingMerges = (ctx) => ctx?.merges !== false;
+
+// Join the identity map to primary players. With one row per member, a primary
+// appears once for itself plus once per merged account.
+const mapJoinForPlayer = (ctx) =>
+  usingMerges(ctx) ? `JOIN ${MERGE_MAP_SQL} map ON map.primary_uuid = p.uuid` : '';
+
+// Join a per-player stats table. When merges are disabled there is no `map`
+// row to join through, so connect the stat rows directly to `players p`.
+const statJoinForPlayer = (ctx, table, alias, extra = '') =>
+  usingMerges(ctx)
+    ? `JOIN ${table} ${alias} ON map.uuid = ${alias}.uuid ${extra}`
+    : `JOIN ${table} ${alias} ON ${alias}.uuid = p.uuid ${extra}`;
+
+const leftStatJoinForPlayer = (ctx, table, alias, extra = '') =>
+  usingMerges(ctx)
+    ? `LEFT JOIN ${table} ${alias} ON map.uuid = ${alias}.uuid ${extra}`
+    : `LEFT JOIN ${table} ${alias} ON ${alias}.uuid = p.uuid ${extra}`;
+
+// Join the identity map to a stats/advancement row (server-wide views that have
+// no `players p` to join through).
+const mapJoinForRow = (ctx, alias) =>
+  usingMerges(ctx) ? `JOIN ${MERGE_MAP_SQL} map ON map.uuid = ${alias}.uuid` : '';
+
 // ---------------------------------------------------------------------------
 // Distances
 // ---------------------------------------------------------------------------
@@ -60,11 +91,13 @@ export const leaderboards = [
     id: 'playtime',
     title: 'Play Time',
     description: 'Hours played, from each player\'s play_time statistic.',
-    build: () => ({
-      sql: `SELECT p.name AS player, c.stat_value / 72000 AS hours
+    build: (_opts, ctx = {}) => ({
+      sql: `SELECT p.name AS player, SUM(c.stat_value) / 72000 AS hours
             FROM players p
-            JOIN player_stats_custom c ON c.uuid = p.uuid
-            WHERE c.stat_key = 'minecraft:play_time'`,
+            ${mapJoinForPlayer(ctx)}
+            ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
+            WHERE c.stat_key = 'minecraft:play_time'
+            GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
         { key: 'hours', label: 'Hours played', numeric: true, decimals: 1 },
@@ -95,10 +128,12 @@ export const leaderboards = [
     id: 'deaths-by-mob-per-player',
     title: 'Causes of Death (by player)',
     description: 'Deaths per player, grouped by the mob or cause that killed them.',
-    build: () => ({
-      sql: `SELECT p.name AS player, k.stat_key AS cause, k.stat_value AS deaths
+    build: (_opts, ctx = {}) => ({
+      sql: `SELECT p.name AS player, k.stat_key AS cause, SUM(k.stat_value) AS deaths
             FROM players p
-            JOIN player_stats_killed_by k ON k.uuid = p.uuid`,
+            ${mapJoinForPlayer(ctx)}
+            ${statJoinForPlayer(ctx, 'player_stats_killed_by', 'k')}
+            GROUP BY p.uuid, p.name, k.stat_key`,
       columns: [
         { key: 'player', label: 'Player', player: true },
         { key: 'cause', label: 'Cause of death', entity: true },
@@ -132,7 +167,7 @@ export const leaderboards = [
         choices: DISTANCE_SCALES.map((s) => ({ value: s.key, label: s.label })),
       },
     ],
-    build: (opts) => {
+    build: (opts, ctx = {}) => {
       const scale = DISTANCE_SCALES.find((s) => s.key === opts.unit) || DISTANCE_SCALES[1];
 
       if (opts.metric === '__total__') {
@@ -140,7 +175,8 @@ export const leaderboards = [
           sql: `SELECT p.name AS player,
                        ROUND(SUM(${distanceTotalExpr}) / ?, 2) AS distance
                 FROM players p
-                JOIN player_stats_custom c ON c.uuid = p.uuid
+                ${mapJoinForPlayer(ctx)}
+                ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
                 GROUP BY p.uuid, p.name`,
           params: [scale.divisor],
           columns: [
@@ -155,10 +191,12 @@ export const leaderboards = [
       const metric =
         DISTANCE_METRICS.find((m) => m.key === opts.metric) || DISTANCE_METRICS[0];
       return {
-        sql: `SELECT p.name AS player, ROUND(c.stat_value / ?, 2) AS distance
+        sql: `SELECT p.name AS player, ROUND(SUM(c.stat_value) / ?, 2) AS distance
               FROM players p
-              JOIN player_stats_custom c ON c.uuid = p.uuid
-              WHERE c.stat_key = ?`,
+              ${mapJoinForPlayer(ctx)}
+              ${statJoinForPlayer(ctx, 'player_stats_custom', 'c')}
+              WHERE c.stat_key = ?
+              GROUP BY p.uuid, p.name`,
         params: [scale.divisor, metric.key],
         columns: [
           { key: 'player', label: 'Player', player: true },
@@ -176,17 +214,19 @@ export const leaderboards = [
     description:
       'Player-vs-player combat. K/D (PvP) = player kills / deaths caused by players. ' +
       'K/D (Overall) = player kills / all deaths.',
-    build: () => ({
+    build: (_opts, ctx = {}) => ({
       sql: `SELECT p.name AS player,
-                   ROUND(COALESCE(k.stat_value, 0) / NULLIF(COALESCE(kb.stat_value, 0), 0), 2) AS pvp_kd,
-                   COALESCE(k.stat_value, 0)  AS player_kills,
-                   COALESCE(kb.stat_value, 0) AS pvp_deaths,
-                   COALESCE(d.stat_value, 0)  AS total_deaths,
-                   ROUND(COALESCE(k.stat_value, 0) / NULLIF(COALESCE(d.stat_value, 0), 0), 2) AS overall_kd
+                   ROUND(SUM(COALESCE(k.stat_value, 0)) / NULLIF(SUM(COALESCE(kb.stat_value, 0)), 0), 2) AS pvp_kd,
+                   SUM(COALESCE(k.stat_value, 0))  AS player_kills,
+                   SUM(COALESCE(kb.stat_value, 0)) AS pvp_deaths,
+                   SUM(COALESCE(d.stat_value, 0))  AS total_deaths,
+                   ROUND(SUM(COALESCE(k.stat_value, 0)) / NULLIF(SUM(COALESCE(d.stat_value, 0)), 0), 2) AS overall_kd
             FROM players p
-            LEFT JOIN player_stats_killed    k  ON k.uuid  = p.uuid AND k.stat_key  = 'minecraft:player'
-            LEFT JOIN player_stats_killed_by kb ON kb.uuid = p.uuid AND kb.stat_key = 'minecraft:player'
-            LEFT JOIN player_stats_custom    d  ON d.uuid  = p.uuid AND d.stat_key  = 'minecraft:deaths'`,
+            ${mapJoinForPlayer(ctx)}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_killed', 'k', "AND k.stat_key = 'minecraft:player'")}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_killed_by', 'kb', "AND kb.stat_key = 'minecraft:player'")}
+            ${leftStatJoinForPlayer(ctx, 'player_stats_custom', 'd', "AND d.stat_key = 'minecraft:deaths'")}
+            GROUP BY p.uuid, p.name`,
       columns: [
         { key: 'player', label: 'Player', player: true },
         { key: 'pvp_kd', label: 'K/D (PvP)', numeric: true, decimals: 2 },
@@ -204,10 +244,11 @@ export const leaderboards = [
     id: 'achievements',
     title: 'Achievements Earned',
     description: 'Count of real achievements earned per player (recipes, datapack features, and advancement roots excluded).',
-    build: () => ({
-      sql: `SELECT p.name AS player, COUNT(*) AS achievements
+    build: (_opts, ctx = {}) => ({
+      sql: `SELECT p.name AS player, COUNT(DISTINCT a.advancement_id) AS achievements
             FROM players p
-            JOIN player_advancements a ON a.uuid = p.uuid
+            ${mapJoinForPlayer(ctx)}
+            ${statJoinForPlayer(ctx, 'player_advancements', 'a')}
             WHERE a.kind = 'achievement' AND a.done = 1
               AND a.advancement_id NOT LIKE '%/root'
             GROUP BY p.uuid, p.name`,
@@ -225,9 +266,11 @@ export const leaderboards = [
     title: 'Achievements by popularity',
     description:
       'How many players have each achievement. Click a column header to switch between rarest and most common. Advancement roots are excluded.',
-    build: () => ({
-      sql: `SELECT a.advancement_id AS achievement, a.namespace AS pack, COUNT(*) AS players
+    build: (_opts, ctx = {}) => ({
+      sql: `SELECT a.advancement_id AS achievement, a.namespace AS pack,
+                   COUNT(DISTINCT ${usingMerges(ctx) ? 'map.primary_uuid' : 'a.uuid'}) AS players
             FROM player_advancements a
+            ${mapJoinForRow(ctx, 'a')}
             WHERE a.kind = 'achievement' AND a.done = 1
               AND a.advancement_id NOT LIKE '%/root'
             GROUP BY a.advancement_id, a.namespace`,
@@ -260,17 +303,20 @@ export const leaderboards = [
         ],
       },
     ],
-    build: (opts) => {
+    build: (opts, ctx = {}) => {
       const cls = ['block', 'tool', 'other'].includes(opts.group) ? opts.group : 'block';
+      const lookup = ctx.lookup !== false;
       return {
         // The item_class lookup table holds one row per distinct item, so this
-        // stays a fast join no matter how many players the server has.
+        // stays a fast join no matter how many players the server has. Without
+        // the table the same rule is evaluated with the EXISTS fallback.
         sql: `SELECT u.stat_key AS item,
                      SUM(u.stat_value) AS uses,
-                     COUNT(DISTINCT u.uuid) AS players
+                     COUNT(DISTINCT ${usingMerges(ctx) ? 'map.primary_uuid' : 'u.uuid'}) AS players
               FROM player_stats_used u
-              JOIN item_class ic ON ic.stat_key = u.stat_key
-              WHERE ic.cls = ?
+              ${lookup ? `LEFT JOIN item_class ic ON ic.stat_key = u.stat_key` : ''}
+              ${mapJoinForRow(ctx, 'u')}
+              WHERE ${lookup ? `COALESCE(ic.cls, '${ITEM_CLASS.OTHER}')` : itemClassExpression('u.stat_key')} = ?
               GROUP BY u.stat_key`,
         params: [cls],
         columns: [

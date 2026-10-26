@@ -35,8 +35,8 @@ export function tableForCategory(category) {
 }
 
 /**
- * Build a single query that returns the row count of every stat category for
- * one player.
+ * Build a single query that returns the row count of every stat category for a
+ * player (or for several UUIDs that belong to one merged player).
  *
  * The counts are produced with UNION ALL so they all come back in one round
  * trip instead of one query per category. That matters a lot when the database
@@ -46,11 +46,15 @@ export function tableForCategory(category) {
  * The `used` category is presented as three virtual categories (blocks /
  * tools / other) rather than one flat table, so it expands to three counts.
  *
- * @param {string} uuid
+ * @param {string|string[]} uuids one UUID, or every UUID in a merged player
  * @param {{lookup?: boolean}} opts `lookup` uses the item_class lookup table
  * @returns {{sql: string, params: any[]}}
  */
-export function buildCategoryCounts(uuid, { lookup = false } = {}) {
+export function buildCategoryCounts(uuids, { lookup = false } = {}) {
+  const list = [...new Set((Array.isArray(uuids) ? uuids : [uuids]).filter(Boolean))];
+  if (!list.length) throw new Error('buildCategoryCounts requires at least one UUID');
+
+  const marks = list.map(() => '?').join(',');
   const parts = [];
   const params = [];
 
@@ -60,9 +64,9 @@ export function buildCategoryCounts(uuid, { lookup = false } = {}) {
       `SELECT '${groupId}' AS c, COUNT(*) AS n
          FROM ${tableForCategory('used')} u
          ${filter.join}
-        WHERE u.uuid = ? AND ${filter.where}`
+        WHERE u.uuid IN (${marks}) AND ${filter.where}`
     );
-    params.push(uuid, ...filter.params);
+    params.push(...list, ...filter.params);
   }
 
   for (const category of STAT_CATEGORIES) {
@@ -70,9 +74,9 @@ export function buildCategoryCounts(uuid, { lookup = false } = {}) {
     parts.push(
       `SELECT '${category}' AS c, COUNT(*) AS n
          FROM ${tableForCategory(category)}
-        WHERE uuid = ?`
+        WHERE uuid IN (${marks})`
     );
-    params.push(uuid);
+    params.push(...list);
   }
 
   return {

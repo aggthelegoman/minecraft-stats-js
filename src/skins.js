@@ -17,6 +17,10 @@ import { PNG } from 'pngjs';
 
 const GEYSER_API = 'https://api.geysermc.org';
 const DEFAULT_TIMEOUT_MS = 6000;
+const MAX_HEAD_BYTES = 512 * 1024;
+
+/** Player names that are safe to use as a single file name. */
+export const HEAD_NAME_RE = /^[A-Za-z0-9_.\- ]{1,32}$/;
 
 /** A Floodgate player is identified by the leading dot on their username. */
 export function isBedrockName(name) {
@@ -90,6 +94,27 @@ export async function download(url, { timeout = DEFAULT_TIMEOUT_MS } = {}) {
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());
     return buf.length ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch a Java player's head from mc-heads.net.
+ * Returns a PNG Buffer, or null when the name is invalid or the request fails.
+ */
+export async function fetchJavaHead(name, { size = 64, timeout = DEFAULT_TIMEOUT_MS } = {}) {
+  if (typeof name !== 'string' || !HEAD_NAME_RE.test(name)) return null;
+  const requestedSize = Math.min(256, Math.max(16, parseInt(size, 10) || 64));
+  try {
+    const res = await fetchWithTimeout(
+      `https://mc-heads.net/head/${encodeURIComponent(name)}/${requestedSize}`,
+      timeout
+    );
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > MAX_HEAD_BYTES) return null;
+    return buf;
   } catch {
     return null;
   }
