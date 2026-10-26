@@ -354,7 +354,13 @@ async function renderLeaderboard(app, id, query) {
 async function renderPlayers(app, query) {
   setNav('players');
   const q = query.q || '';
-  const players = await api(`/players?q=${encodeURIComponent(q)}`);
+  const params = new URLSearchParams({
+    q,
+    page: query.page || '1',
+    pageSize: query.pageSize || '50',
+  });
+  const data = await api(`/players?${params}`);
+  const players = data.rows;
 
   const rows = players.map((p) =>
     h('tr', {},
@@ -380,7 +386,8 @@ async function renderPlayers(app, query) {
           )),
           h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No players found.')))
         )
-      )
+      ),
+      buildPagination(data)
     )
   );
 }

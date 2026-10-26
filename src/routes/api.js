@@ -341,31 +341,68 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
 apiRouter.get('/players', async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim();
-    // The players page lists everyone; a few hundred players is the expected size.
-    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit, 10) || 500));
+    const pageSize = Math.min(
+      MAX_PAGE_SIZE,
+      Math.max(1, parseInt(req.query.pageSize, 10) || 50)
+    );
+    const requestedPage = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const pattern = `%${q}%`;
+
+    let total;
     let rows;
     try {
+      [[{ n: total }]] = await pool.query(
+        `SELECT COUNT(*) AS n
+           FROM players p
+           LEFT JOIN player_merges m ON m.member_uuid = p.uuid
+          WHERE m.member_uuid IS NULL AND p.name LIKE ?`,
+        [pattern]
+      );
+      total = Number(total);
+      const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
       [rows] = await pool.query(
         `SELECT p.uuid, p.name, p.first_seen, p.last_seen
-         FROM players p
-         LEFT JOIN player_merges m ON m.member_uuid = p.uuid
-         WHERE m.member_uuid IS NULL AND p.name LIKE ?
-         ORDER BY p.name
-         LIMIT ?`,
-        [`%${q}%`, limit]
+           FROM players p
+           LEFT JOIN player_merges m ON m.member_uuid = p.uuid
+          WHERE m.member_uuid IS NULL AND p.name LIKE ?
+          ORDER BY p.name, p.uuid
+          LIMIT ? OFFSET ?`,
+        [pattern, pageSize, (page - 1) * pageSize]
       );
+      return res.json({
+        rows,
+        q,
+        page,
+        pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      });
     } catch (err) {
       if (!isMissingTable(err)) throw err;
-      [rows] = await pool.query(
-        `SELECT uuid, name, first_seen, last_seen
-         FROM players
-         WHERE name LIKE ?
-         ORDER BY name
-         LIMIT ?`,
-        [`%${q}%`, limit]
-      );
     }
-    res.json(rows);
+
+    [[{ n: total }]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM players WHERE name LIKE ?`,
+      [pattern]
+    );
+    total = Number(total);
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
+    [rows] = await pool.query(
+      `SELECT uuid, name, first_seen, last_seen
+         FROM players
+        WHERE name LIKE ?
+        ORDER BY name, uuid
+        LIMIT ? OFFSET ?`,
+      [pattern, pageSize, (page - 1) * pageSize]
+    );
+    res.json({
+      rows,
+      q,
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
   } catch (err) {
     next(err);
   }
