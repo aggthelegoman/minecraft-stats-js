@@ -19,6 +19,24 @@ export const apiRouter = express.Router();
 
 const MAX_PAGE_SIZE = 200;
 
+/**
+ * Run a count query and its page query at the same time. They are independent
+ * reads, and the database is often on another machine, so waiting for the count
+ * before starting the page would pay the network round trip twice.
+ *
+ * The count query must expose its result as a column named `total`.
+ */
+async function queryCountAndPage(countSql, countParams, pageSql, pageParams) {
+  const [countResult, pageResult] = await Promise.all([
+    pool.query(countSql, countParams),
+    pool.query(pageSql, pageParams),
+  ]);
+  return {
+    total: Number(countResult[0]?.[0]?.total ?? 0),
+    rows: pageResult[0] || [],
+  };
+}
+
 /** Resolve a leaderboard id to either a built-in or a saved custom definition. */
 async function resolveLeaderboard(id) {
   const builtin = getLeaderboard(id);
@@ -262,17 +280,13 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
     const offset = (page - 1) * pageSize;
 
-    const execute = async (sql, params) => {
-      const [[countRow]] = await pool.query(
+    const execute = (sql, params) =>
+      queryCountAndPage(
         `SELECT COUNT(*) AS total FROM (${sql}) AS t`,
-        params
-      );
-      const [result] = await pool.query(
+        params,
         `SELECT * FROM (${sql}) AS t ORDER BY \`${sort}\` ${dir} LIMIT ? OFFSET ?`,
         [...params, pageSize, offset]
       );
-      return { total: countRow.total, rows: result };
-    };
 
     // If optional tables (player_merges / item_class) are missing, retry with
     // the corresponding feature disabled. If a required source table is missing,
@@ -367,60 +381,49 @@ apiRouter.get('/players', async (req, res, next) => {
     const requestedPage = Math.max(1, parseInt(req.query.page, 10) || 1);
     const pattern = `%${q}%`;
 
-    let total;
-    let rows;
+    const sendPage = async ({ countSql, pageSql }) => {
+      const { total, rows: firstRows } = await queryCountAndPage(
+        countSql,
+        [pattern],
+        pageSql,
+        [pattern, pageSize, (requestedPage - 1) * pageSize]
+      );
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.min(requestedPage, totalPages);
+      let rows = firstRows;
+      // A page beyond the end is clamped to the last page, as before. Only that
+      // uncommon case needs the extra query.
+      if (page !== requestedPage) {
+        [rows] = await pool.query(pageSql, [pattern, pageSize, (page - 1) * pageSize]);
+      }
+      res.json({ rows, q, page, pageSize, total, totalPages });
+    };
+
     try {
-      [[{ n: total }]] = await pool.query(
-        `SELECT COUNT(*) AS n
-           FROM players p
-           LEFT JOIN player_merges m ON m.member_uuid = p.uuid
-          WHERE m.member_uuid IS NULL AND p.name LIKE ?`,
-        [pattern]
-      );
-      total = Number(total);
-      const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
-      [rows] = await pool.query(
-        `SELECT p.uuid, p.name, p.first_seen, p.last_seen
-           FROM players p
-           LEFT JOIN player_merges m ON m.member_uuid = p.uuid
-          WHERE m.member_uuid IS NULL AND p.name LIKE ?
-          ORDER BY p.name, p.uuid
-          LIMIT ? OFFSET ?`,
-        [pattern, pageSize, (page - 1) * pageSize]
-      );
-      return res.json({
-        rows,
-        q,
-        page,
-        pageSize,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      await sendPage({
+        countSql: `SELECT COUNT(*) AS total
+                     FROM players p
+                     LEFT JOIN player_merges m ON m.member_uuid = p.uuid
+                    WHERE m.member_uuid IS NULL AND p.name LIKE ?`,
+        pageSql: `SELECT p.uuid, p.name, p.first_seen, p.last_seen
+                    FROM players p
+                    LEFT JOIN player_merges m ON m.member_uuid = p.uuid
+                   WHERE m.member_uuid IS NULL AND p.name LIKE ?
+                   ORDER BY p.name, p.uuid
+                   LIMIT ? OFFSET ?`,
       });
+      return;
     } catch (err) {
       if (!isMissingTable(err)) throw err;
     }
 
-    [[{ n: total }]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM players WHERE name LIKE ?`,
-      [pattern]
-    );
-    total = Number(total);
-    const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / pageSize)));
-    [rows] = await pool.query(
-      `SELECT uuid, name, first_seen, last_seen
-         FROM players
-        WHERE name LIKE ?
-        ORDER BY name, uuid
-        LIMIT ? OFFSET ?`,
-      [pattern, pageSize, (page - 1) * pageSize]
-    );
-    res.json({
-      rows,
-      q,
-      page,
-      pageSize,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    await sendPage({
+      countSql: `SELECT COUNT(*) AS total FROM players WHERE name LIKE ?`,
+      pageSql: `SELECT uuid, name, first_seen, last_seen
+                  FROM players
+                 WHERE name LIKE ?
+                 ORDER BY name, uuid
+                 LIMIT ? OFFSET ?`,
     });
   } catch (err) {
     next(err);
@@ -465,49 +468,50 @@ apiRouter.get('/players/:id', async (req, res, next) => {
 
     const uuids = await resolvePlayerUuids(player, req);
 
-    let achievement_count = 0;
-    let feature_count = 0;
-    let recent = [];
-    try {
-      // Both counts come from one query instead of two. COUNT(DISTINCT ...)
-      // makes a shared achievement count once across merged accounts. The
-      // counts are integers, unlike the old SUM() expression.
-      // Advancement roots are excluded from achievement counts.
-      const placeholders = uuids.map(() => '?').join(',');
-      const [[adv]] = await pool.query(
-        `SELECT COUNT(DISTINCT CASE
-                   WHEN kind = 'achievement' AND done = 1 AND advancement_id NOT LIKE '%/root'
-                   THEN advancement_id END) AS achievement_count,
-                COUNT(DISTINCT CASE
-                   WHEN kind = 'tutorial' AND done = 1
-                   THEN advancement_id END) AS feature_count
-         FROM player_advancements
-         WHERE uuid IN (${placeholders})${andOriginCondition(origin, 'advancement_id')}`,
-        uuids
-      );
-      const [rec] = await pool.query(
-        `SELECT advancement_id, namespace, MAX(earned_at) AS earned_at
-         FROM player_advancements
-         WHERE uuid IN (${placeholders}) AND kind = 'achievement' AND done = 1 AND earned_at IS NOT NULL
-           AND advancement_id NOT LIKE '%/root'${andOriginCondition(origin, 'advancement_id')}
-         GROUP BY advancement_id, namespace
-         ORDER BY earned_at DESC
-         LIMIT 10`,
-        uuids
-      );
-      achievement_count = adv.achievement_count;
-      feature_count = adv.feature_count;
-      recent = rec;
-    } catch (err) {
-      // player_advancements not created yet -> show zeroes instead of failing.
-      if (!isMissingTable(err)) throw err;
-    }
+    const loadAdvancementSummary = async () => {
+      try {
+        // Both counts come from one query instead of two. COUNT(DISTINCT ...)
+        // makes a shared achievement count once across merged accounts. The
+        // counts are integers, unlike the old SUM() expression.
+        // Advancement roots are excluded from achievement counts.
+        const placeholders = uuids.map(() => '?').join(',');
+        const [countResult, recentResult] = await Promise.all([
+          pool.query(
+            `SELECT COUNT(DISTINCT CASE
+                       WHEN kind = 'achievement' AND done = 1 AND advancement_id NOT LIKE '%/root'
+                       THEN advancement_id END) AS achievement_count,
+                    COUNT(DISTINCT CASE
+                       WHEN kind = 'tutorial' AND done = 1
+                       THEN advancement_id END) AS feature_count
+             FROM player_advancements
+             WHERE uuid IN (${placeholders})${andOriginCondition(origin, 'advancement_id')}`,
+            uuids
+          ),
+          pool.query(
+            `SELECT advancement_id, namespace, MAX(earned_at) AS earned_at
+             FROM player_advancements
+             WHERE uuid IN (${placeholders}) AND kind = 'achievement' AND done = 1 AND earned_at IS NOT NULL
+               AND advancement_id NOT LIKE '%/root'${andOriginCondition(origin, 'advancement_id')}
+             GROUP BY advancement_id, namespace
+             ORDER BY earned_at DESC
+             LIMIT 10`,
+            uuids
+          ),
+        ]);
+        const [[adv]] = countResult;
+        return {
+          achievement_count: adv.achievement_count,
+          feature_count: adv.feature_count,
+          recent: recentResult[0],
+        };
+      } catch (err) {
+        // player_advancements not created yet -> show zeroes instead of failing.
+        if (!isMissingTable(err)) throw err;
+        return { achievement_count: 0, feature_count: 0, recent: [] };
+      }
+    };
 
-    // Per-category row counts, for the stats tabs. All of them come back in a
-    // single query (UNION ALL) so the page costs one round trip rather than
-    // one per category, even when several merged accounts are selected.
-    let categories = await countCategories(uuids, origin);
-    if (categories.some(c => c.category === 'custom')) {
+    const loadCustomCategoryRows = async () => {
       try {
         const ph = uuids.map(() => '?').join(',');
         const [rows] = await pool.query(
@@ -516,25 +520,42 @@ apiRouter.get('/players/:id', async (req, res, next) => {
             GROUP BY stat_key`,
           uuids
         );
-        const groups = { time_played: 0, travel: 0, combat: 0, interaction: 0, other: 0 };
-        const groupKeys = {};
-        for (const [g, def] of Object.entries(CUSTOM_GROUPS)) {
-          for (const k of def.keys || []) groupKeys[k] = g;
-        }
-        // The tab badges show how many stat rows the tab contains, not a sum
-        // of the stat values (play_time nanoseconds would be enormous).
-        for (const r of rows) {
-          const g = groupKeys[r.stat_key] || 'other';
-          groups[g] += 1;
-        }
-        categories = categories.filter(c => c.category !== 'custom');
-        for (const g of ['time_played', 'travel', 'combat', 'interaction', 'other']) {
-          if (groups[g] > 0) categories.push({ category: `custom_${g}`, count: groups[g] });
-        }
+        return rows;
       } catch (err) {
         // player_stats_custom may genuinely be absent on a partial install.
         // Anything else (bad SQL, lost connection, permissions) must surface.
         if (!isMissingTable(err)) throw err;
+        return null;
+      }
+    };
+
+    // These three reads are independent; start them all before waiting so the
+    // page pays one round trip instead of three.
+    const [advancementSummary, initialCategories, customRows] = await Promise.all([
+      loadAdvancementSummary(),
+      // Per-category row counts, for the stats tabs. All of them come back in a
+      // single query (UNION ALL) so the page costs one round trip rather than
+      // one per category, even when several merged accounts are selected.
+      countCategories(uuids, origin),
+      loadCustomCategoryRows(),
+    ]);
+    const { achievement_count, feature_count, recent } = advancementSummary;
+    let categories = initialCategories;
+    if (customRows && categories.some((c) => c.category === 'custom')) {
+      const groups = { time_played: 0, travel: 0, combat: 0, interaction: 0, other: 0 };
+      const groupKeys = {};
+      for (const [g, def] of Object.entries(CUSTOM_GROUPS)) {
+        for (const k of def.keys || []) groupKeys[k] = g;
+      }
+      // The tab badges show how many stat rows the tab contains, not a sum of
+      // the stat values (play_time nanoseconds would be enormous).
+      for (const r of customRows) {
+        const g = groupKeys[r.stat_key] || 'other';
+        groups[g] += 1;
+      }
+      categories = categories.filter((c) => c.category !== 'custom');
+      for (const g of ['time_played', 'travel', 'combat', 'interaction', 'other']) {
+        if (groups[g] > 0) categories.push({ category: `custom_${g}`, count: groups[g] });
       }
     }
 
@@ -662,14 +683,11 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       let total = 0;
       let rows = [];
       try {
-        const [[countRow]] = await pool.query(
+        ({ total, rows } = await queryCountAndPage(
           `SELECT COUNT(DISTINCT stat_key) AS total
              FROM player_stats_custom
             WHERE ${whereSql}`,
-          params
-        );
-        total = countRow.total;
-        [rows] = await pool.query(
+          params,
           `SELECT stat_key, SUM(stat_value) AS stat_value
              FROM player_stats_custom
             WHERE ${whereSql}
@@ -677,7 +695,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
             ORDER BY ${sortKey === 'key' ? 'stat_key' : 'stat_value'} ${dir}
             LIMIT ? OFFSET ?`,
           [...params, pageSize, offset]
-        );
+        ));
       } catch (err) {
         if (!isMissingTable(err)) throw err;
       }
@@ -737,20 +755,16 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       const from = isUsedGroupCategory ? `${table} u ${filter.join}` : table;
 
       try {
-        const [[countRow]] = await pool.query(
+        ({ total, rows } = await queryCountAndPage(
           `SELECT COUNT(DISTINCT ${keyExpr}) AS total FROM ${from} WHERE ${uuidExpr} IN (${placeholders})${extraWhere}`,
-          [...uuids, ...extraParams]
-        );
-        const [result] = await pool.query(
+          [...uuids, ...extraParams],
           `SELECT ${keyExpr} AS stat_key, SUM(${valExpr}) AS stat_value FROM ${from}
            WHERE ${uuidExpr} IN (${placeholders})${extraWhere}
            GROUP BY ${keyExpr}
            ORDER BY ${orderExpr} ${dir}
            LIMIT ? OFFSET ?`,
           [...uuids, ...extraParams, pageSize, offset]
-        );
-        total = countRow.total;
-        rows = result;
+        ));
         break;
       } catch (err) {
         if (!isMissingTable(err)) throw err;
@@ -851,13 +865,9 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
       }
       const whereSql = where.join(' AND ');
 
-      const [[countRow]] = await pool.query(
+      ({ total, rows } = await queryCountAndPage(
         `SELECT COUNT(DISTINCT advancement_id) AS total FROM player_advancements WHERE ${whereSql}`,
-        params
-      );
-      total = countRow.total;
-
-      [rows] = await pool.query(
+        params,
         `SELECT advancement_id, namespace, kind, MAX(earned_at) AS earned_at
          FROM player_advancements
          WHERE ${whereSql}
@@ -865,7 +875,7 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
          ORDER BY ${sortColumn} ${dir}, advancement_id ASC
          LIMIT ? OFFSET ?`,
         [...params, pageSize, offset]
-      );
+      ));
     } catch (err) {
       if (!isMissingTable(err)) throw err;
     }
@@ -893,47 +903,54 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
 
 apiRouter.get('/features', async (_req, res, next) => {
   try {
-    let namespaces = [];
-    let entries = [];
-
-    try {
-      [namespaces] = await pool.query(
-        `SELECT namespace, COUNT(DISTINCT advancement_id) AS entries
-         FROM player_advancements
-         WHERE kind = 'tutorial'
-         GROUP BY namespace
-         ORDER BY entries DESC`
-      );
-    } catch (err) {
-      if (!isMissingTable(err)) throw err;
-    }
-
-    try {
-      [entries] = await pool.query(
-        `SELECT pa.advancement_id, pa.namespace,
-                COUNT(DISTINCT map.primary_uuid) AS players,
-                COUNT(*) AS seen_by
-         FROM player_advancements pa
-         JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
-         WHERE pa.kind = 'tutorial'
-         GROUP BY pa.advancement_id, pa.namespace
-         ORDER BY pa.namespace, pa.advancement_id`
-      );
-    } catch (err) {
-      if (!isMissingTable(err)) throw err;
+    const loadNamespaces = async () => {
       try {
-        [entries] = await pool.query(
+        const [rows] = await pool.query(
+          `SELECT namespace, COUNT(DISTINCT advancement_id) AS entries
+           FROM player_advancements
+           WHERE kind = 'tutorial'
+           GROUP BY namespace
+           ORDER BY entries DESC`
+        );
+        return rows;
+      } catch (err) {
+        if (!isMissingTable(err)) throw err;
+        return [];
+      }
+    };
+
+    const loadEntries = async () => {
+      try {
+        const [rows] = await pool.query(
+          `SELECT pa.advancement_id, pa.namespace,
+                  COUNT(DISTINCT map.primary_uuid) AS players,
+                  COUNT(*) AS seen_by
+           FROM player_advancements pa
+           JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
+           WHERE pa.kind = 'tutorial'
+           GROUP BY pa.advancement_id, pa.namespace
+           ORDER BY pa.namespace, pa.advancement_id`
+        );
+        return rows;
+      } catch (err) {
+        if (!isMissingTable(err)) throw err;
+      }
+      try {
+        const [rows] = await pool.query(
           `SELECT advancement_id, namespace, SUM(done) AS players, COUNT(*) AS seen_by
            FROM player_advancements
            WHERE kind = 'tutorial'
            GROUP BY advancement_id, namespace
            ORDER BY namespace, advancement_id`
         );
-      } catch (fallbackErr) {
-        if (!isMissingTable(fallbackErr)) throw fallbackErr;
+        return rows;
+      } catch (err) {
+        if (!isMissingTable(err)) throw err;
+        return [];
       }
-    }
+    };
 
+    const [namespaces, entries] = await Promise.all([loadNamespaces(), loadEntries()]);
     res.json({ namespaces, entries });
   } catch (err) {
     next(err);
@@ -992,52 +1009,61 @@ apiRouter.get('/advancements', async (req, res, next) => {
       }
       const whereSql = where.join(' AND ');
 
-      const [[countRow]] = await pool.query(
-        `SELECT COUNT(DISTINCT advancement_id) AS total
-         FROM player_advancements WHERE ${whereSql}`,
-        params
-      );
-      total = countRow.total;
+      const loadRows = async () => {
+        try {
+          const [result] = await pool.query(
+            `SELECT advancement_id, namespace, kind,
+                    COUNT(DISTINCT map.primary_uuid) AS players,
+                    MAX(earned_at) AS last_earned
+             FROM player_advancements pa
+             JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
+             WHERE ${whereSql}
+             GROUP BY advancement_id, namespace, kind
+             ORDER BY ${sortColumn} ${dir}, advancement_id ASC
+             LIMIT ? OFFSET ?`,
+            [...params, pageSize, offset]
+          );
+          return result;
+        } catch (mergeErr) {
+          if (!isMissingTable(mergeErr)) throw mergeErr;
+          const [result] = await pool.query(
+            `SELECT advancement_id, namespace, kind,
+                    COUNT(DISTINCT uuid) AS players,
+                    MAX(earned_at) AS last_earned
+             FROM player_advancements
+             WHERE ${whereSql}
+             GROUP BY advancement_id, namespace, kind
+             ORDER BY ${sortColumn} ${dir}, advancement_id ASC
+             LIMIT ? OFFSET ?`,
+            [...params, pageSize, offset]
+          );
+          return result;
+        }
+      };
 
-      try {
-        [rows] = await pool.query(
-          `SELECT advancement_id, namespace, kind,
-                  COUNT(DISTINCT map.primary_uuid) AS players,
-                  MAX(earned_at) AS last_earned
-           FROM player_advancements pa
-           JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
-           WHERE ${whereSql}
-           GROUP BY advancement_id, namespace, kind
-           ORDER BY ${sortColumn} ${dir}, advancement_id ASC
-           LIMIT ? OFFSET ?`,
-          [...params, pageSize, offset]
-        );
-      } catch (mergeErr) {
-        if (!isMissingTable(mergeErr)) throw mergeErr;
-        [rows] = await pool.query(
-          `SELECT advancement_id, namespace, kind,
-                  COUNT(DISTINCT uuid) AS players,
-                  MAX(earned_at) AS last_earned
+      // Count, rows and the namespace filter are independent reads.
+      const [countResult, loadedRows, namespaceResult] = await Promise.all([
+        pool.query(
+          `SELECT COUNT(DISTINCT advancement_id) AS total
+           FROM player_advancements WHERE ${whereSql}`,
+          params
+        ),
+        loadRows(),
+        // Namespaces that actually have data, for the filter UI. One row per
+        // namespace, with the kinds it contains so the UI can show a breakdown.
+        pool.query(
+          `SELECT namespace,
+                  COUNT(DISTINCT advancement_id) AS entries,
+                  GROUP_CONCAT(DISTINCT kind ORDER BY kind) AS kinds
            FROM player_advancements
-           WHERE ${whereSql}
-           GROUP BY advancement_id, namespace, kind
-           ORDER BY ${sortColumn} ${dir}, advancement_id ASC
-           LIMIT ? OFFSET ?`,
-          [...params, pageSize, offset]
-        );
-      }
-
-      // Namespaces that actually have data, for the filter UI. One row per
-      // namespace, with the kinds it contains so the UI can show a breakdown.
-      [availableNamespaces] = await pool.query(
-        `SELECT namespace,
-                COUNT(DISTINCT advancement_id) AS entries,
-                GROUP_CONCAT(DISTINCT kind ORDER BY kind) AS kinds
-         FROM player_advancements
-         WHERE done = 1
-         GROUP BY namespace
-         ORDER BY entries DESC`
-      );
+           WHERE done = 1
+           GROUP BY namespace
+           ORDER BY entries DESC`
+        ),
+      ]);
+      total = countResult[0][0].total;
+      rows = loadedRows;
+      [availableNamespaces] = namespaceResult;
     } catch (err) {
       if (!isMissingTable(err)) throw err;
     }
@@ -1092,19 +1118,15 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
       }
       const whereSql = where.join(' AND ');
 
-      const [[countRow]] = await pool.query(
+      // NULL earned_at sorts last in both directions.
+      const sortColumn = sortKey === 'name' ? mergedNameExpr : 'MAX(pa.earned_at)';
+      ({ total, rows } = await queryCountAndPage(
         `SELECT COUNT(DISTINCT map.primary_uuid) AS total
          FROM player_advancements pa
          JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
          LEFT JOIN players p ON p.uuid = map.primary_uuid
          WHERE ${whereSql}`,
-        params
-      );
-      total = countRow.total;
-
-      // NULL earned_at sorts last in both directions.
-      const sortColumn = sortKey === 'name' ? mergedNameExpr : 'MAX(pa.earned_at)';
-      [rows] = await pool.query(
+        params,
         `SELECT ${mergedNameExpr} AS name, map.primary_uuid AS uuid, MAX(pa.earned_at) AS earned_at
          FROM player_advancements pa
          JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
@@ -1114,7 +1136,7 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
          ORDER BY ${sortColumn} IS NULL, ${sortColumn} ${dir}, ${mergedNameExpr} ASC
          LIMIT ? OFFSET ?`,
         [...params, pageSize, offset]
-      );
+      ));
     } catch (err) {
       if (!isMissingTable(err)) throw err;
       try {
@@ -1126,16 +1148,13 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
           params.push(`%${q}%`);
         }
         const whereSql = where.join(' AND ');
-        const [[countRow]] = await pool.query(
+        const sortColumn = sortKey === 'name' ? nameExpr : 'pa.earned_at';
+        ({ total, rows } = await queryCountAndPage(
           `SELECT COUNT(*) AS total
            FROM player_advancements pa
            LEFT JOIN players p ON p.uuid = pa.uuid
            WHERE ${whereSql}`,
-          params
-        );
-        total = countRow.total;
-        const sortColumn = sortKey === 'name' ? nameExpr : 'pa.earned_at';
-        [rows] = await pool.query(
+          params,
           `SELECT ${nameExpr} AS name, pa.uuid, pa.earned_at
            FROM player_advancements pa
            LEFT JOIN players p ON p.uuid = pa.uuid
@@ -1143,7 +1162,7 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
            ORDER BY ${sortColumn} IS NULL, ${sortColumn} ${dir}, ${nameExpr} ASC
            LIMIT ? OFFSET ?`,
           [...params, pageSize, offset]
-        );
+        ));
       } catch (fallbackErr) {
         if (!isMissingTable(fallbackErr)) throw fallbackErr;
       }
