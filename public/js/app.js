@@ -88,7 +88,8 @@ async function loadMergedSet() {
     const d = await api('/merges/summary');
     _mergedSummary = d.merged || [];
     _mergedSet = new Set(_mergedSummary.map((m) => m.primary));
-  } catch {
+  } catch (err) {
+    console.warn('Could not load merged-account summary; merge badges will be hidden.', err);
     _mergedSummary = [];
     _mergedSet = new Set();
   }

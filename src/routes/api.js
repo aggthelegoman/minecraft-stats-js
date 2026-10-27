@@ -299,6 +299,12 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
           // some unusual saved query, fall back to that query unchanged.
           const filteredAttempt = filtered && index === 0;
           if (!isMissingTable(err) && !filteredAttempt) throw err;
+          if (filteredAttempt && !isMissingTable(err)) {
+            console.warn(
+              `[leaderboards] custom query "${lb.id}" could not be merge-filtered; ` +
+                `showing unfiltered rows: ${err.message}`
+            );
+          }
         }
       }
     } else {
@@ -525,7 +531,10 @@ apiRouter.get('/players/:id', async (req, res, next) => {
         for (const g of ['time_played', 'travel', 'combat', 'interaction', 'other']) {
           if (groups[g] > 0) categories.push({ category: `custom_${g}`, count: groups[g] });
         }
-      } catch (e) {
+      } catch (err) {
+        // player_stats_custom may genuinely be absent on a partial install.
+        // Anything else (bad SQL, lost connection, permissions) must surface.
+        if (!isMissingTable(err)) throw err;
       }
     }
 

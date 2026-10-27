@@ -84,7 +84,10 @@ app.get('/skins/:file', async (req, res, next) => {
     await fsp.writeFile(path.join(config.paths.playerSkins, `${name}_head.png`), buf);
     res.set('Cache-Control', 'public, max-age=3600');
     res.type('png').send(buf);
-  } catch {
+  } catch (err) {
+    // A missing skin is normal and returns null above. A thrown error means the
+    // lookup itself failed, so leave a diagnostic before showing the placeholder.
+    console.warn(`[skins] could not resolve ${name}: ${err.message}`);
     next(); // fall through to the 404 below -> frontend shows its placeholder
   } finally {
     headsInFlight.delete(name);
