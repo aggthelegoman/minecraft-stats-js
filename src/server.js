@@ -109,8 +109,10 @@ app.get('*', (_req, res) => {
 });
 
 // eslint-disable-next-line no-unused-vars
-app.use((err, _req, res, _next) => {
-  if (res.headersSent) return;
+app.use((err, _req, res, next) => {
+  // Let Express close a partially written response instead of leaving the
+  // request open with no handler.
+  if (res.headersSent) return next(err);
   const status =
     Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
   if (status >= 500) console.error('[error]', err);

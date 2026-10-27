@@ -107,7 +107,11 @@ export function toDefinition(row) {
   let columns;
   try {
     columns = JSON.parse(row.columns_json);
-  } catch {
+  } catch (err) {
+    // Keep the leaderboard usable, but do not hide the corrupt metadata.
+    console.warn(
+      `[leaderboards] invalid columns_json for custom leaderboard "${row.slug}": ${err.message}`
+    );
     columns = [];
   }
   const firstNumeric = columns.find((c) => c.numeric);
