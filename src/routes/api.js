@@ -37,6 +37,37 @@ async function queryCountAndPage(countSql, countParams, pageSql, pageParams) {
   };
 }
 
+/** Parse the shared page/pageSize query parameters. */
+function parsePagination(query, defaultPageSize = 50) {
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const pageSize = Math.min(
+    MAX_PAGE_SIZE,
+    Math.max(1, parseInt(query.pageSize, 10) || defaultPageSize)
+  );
+  return { page, pageSize, offset: (page - 1) * pageSize };
+}
+
+/** Parse the shared sort-direction query parameter into a SQL keyword. */
+function parseDirection(value, fallback = 'desc') {
+  return String(value || fallback).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+}
+
+function pageCount(total, pageSize) {
+  return Math.max(1, Math.ceil(total / pageSize));
+}
+
+const ADVANCEMENT_KINDS = ['achievement', 'tutorial', 'recipe'];
+
+/** Parse the repeatable/comma-separated `kind` filter used by advancement APIs. */
+function parseKinds(value) {
+  const requested = String(value ?? 'achievement,tutorial')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => ADVANCEMENT_KINDS.includes(s));
+  const kinds = [...new Set(requested)];
+  return kinds.length ? kinds : ['achievement', 'tutorial'];
+}
+
 /** Resolve a leaderboard id to either a built-in or a saved custom definition. */
 async function resolveLeaderboard(id) {
   const builtin = getLeaderboard(id);
@@ -274,11 +305,8 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
     const columns = shape.columns;
     const sortKeys = new Set(columns.map((c) => c.key));
     const sort = sortKeys.has(req.query.sort) ? req.query.sort : shape.defaultSort;
-    const dir = String(req.query.dir || shape.defaultDir).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
-    const offset = (page - 1) * pageSize;
+    const dir = parseDirection(req.query.dir, shape.defaultDir);
+    const { page, pageSize, offset } = parsePagination(req.query, 25);
 
     const execute = (sql, params) =>
       queryCountAndPage(
@@ -357,7 +385,7 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
       page,
       pageSize,
       total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: pageCount(total, pageSize),
       options: opts,
       origin: activeOrigin,
       originSupported,
@@ -374,11 +402,7 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
 apiRouter.get('/players', async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim();
-    const pageSize = Math.min(
-      MAX_PAGE_SIZE,
-      Math.max(1, parseInt(req.query.pageSize, 10) || 50)
-    );
-    const requestedPage = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const { page: requestedPage, pageSize } = parsePagination(req.query, 50);
     const pattern = `%${q}%`;
 
     const sendPage = async ({ countSql, pageSql }) => {
@@ -388,7 +412,7 @@ apiRouter.get('/players', async (req, res, next) => {
         pageSql,
         [pattern, pageSize, (requestedPage - 1) * pageSize]
       );
-      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const totalPages = pageCount(total, pageSize);
       const page = Math.min(requestedPage, totalPages);
       let rows = firstRows;
       // A page beyond the end is clamped to the last page, as before. Only that
@@ -674,10 +698,8 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       }
 
       const sortKey = req.query.sort === 'key' ? 'key' : 'value';
-      const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-      const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
-      const offset = (page - 1) * pageSize;
+      const dir = parseDirection(req.query.dir);
+      const { page, pageSize, offset } = parsePagination(req.query, 50);
       const whereSql = `uuid IN (${placeholders}) AND ${groupWhere}${andOriginCondition(origin, 'stat_key')}`;
 
       let total = 0;
@@ -709,7 +731,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
         page,
         pageSize,
         total,
-        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        totalPages: pageCount(total, pageSize),
         origin,
       });
     }
@@ -725,10 +747,8 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
     // Virtual `used_*` categories are filtered views of player_stats_used.
     const table = isUsedGroupCategory ? tableForCategory('used') : tableForCategory(category);
     const sortKey = req.query.sort === 'key' ? 'key' : 'value';
-    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
-    const offset = (page - 1) * pageSize;
+    const dir = parseDirection(req.query.dir);
+    const { page, pageSize, offset } = parsePagination(req.query, 50);
 
     const uuidExpr = isUsedGroupCategory ? 'u.uuid' : 'uuid';
     const keyExpr = isUsedGroupCategory ? 'u.stat_key' : 'stat_key';
@@ -780,7 +800,7 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
       page,
       pageSize,
       total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: pageCount(total, pageSize),
       origin,
     });
   } catch (err) {
@@ -838,19 +858,13 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
     const uuids = await resolvePlayerUuids(player, req);
     const placeholders = uuids.map(() => '?').join(',');
 
-    const requestedKinds = String(req.query.kind || 'achievement,tutorial')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s === 'achievement' || s === 'tutorial' || s === 'recipe');
-    const kinds = requestedKinds.length ? requestedKinds : ['achievement', 'tutorial'];
+    const kinds = parseKinds(req.query.kind);
 
     const q = String(req.query.q || '').trim();
     const sortKey = PLAYER_ADV_SORTS[req.query.sort] ? req.query.sort : 'earned';
     const sortColumn = PLAYER_ADV_SORTS[sortKey];
-    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
-    const offset = (page - 1) * pageSize;
+    const dir = parseDirection(req.query.dir);
+    const { page, pageSize, offset } = parsePagination(req.query, 50);
 
     let total = 0;
     let rows = [];
@@ -889,7 +903,7 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
       page,
       pageSize,
       total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: pageCount(total, pageSize),
       origin,
     });
   } catch (err) {
@@ -972,11 +986,7 @@ apiRouter.get('/advancements', async (req, res, next) => {
   try {
     // Filter: which kinds to include (achievement / tutorial / recipe). Defaults
     // to real achievements + datapack features.
-    const requestedKinds = String(req.query.kind || 'achievement,tutorial')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s === 'achievement' || s === 'tutorial' || s === 'recipe');
-    const kinds = requestedKinds.length ? requestedKinds : ['achievement', 'tutorial'];
+    const kinds = parseKinds(req.query.kind);
 
     // Filter: restrict to specific namespaces (repeatable / comma-separated).
     const namespaces = String(req.query.namespace || '')
@@ -988,10 +998,8 @@ apiRouter.get('/advancements', async (req, res, next) => {
     const q = String(req.query.q || '').trim();
     const sortKey = ADVANCEMENT_SORTS[req.query.sort] ? req.query.sort : 'players';
     const sortColumn = ADVANCEMENT_SORTS[sortKey];
-    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
-    const offset = (page - 1) * pageSize;
+    const dir = parseDirection(req.query.dir);
+    const { page, pageSize, offset } = parsePagination(req.query, 25);
 
     let total = 0;
     let rows = [];
@@ -1079,7 +1087,7 @@ apiRouter.get('/advancements', async (req, res, next) => {
       page,
       pageSize,
       total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: pageCount(total, pageSize),
     });
   } catch (err) {
     next(err);
@@ -1099,10 +1107,8 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
     const advancementId = String(req.params.id || '');
     const q = String(req.query.q || '').trim();
     const sortKey = ADVANCEMENT_PLAYER_SORTS[req.query.sort] ? req.query.sort : 'earned';
-    const dir = String(req.query.dir || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, parseInt(req.query.pageSize, 10) || 50));
-    const offset = (page - 1) * pageSize;
+    const dir = parseDirection(req.query.dir);
+    const { page, pageSize, offset } = parsePagination(req.query, 50);
 
     // Players with no known name fall back to their UUID. With merges, the
     // primary account represents every member, so one row per primary.
@@ -1176,7 +1182,7 @@ apiRouter.get('/advancements/:id/players', async (req, res, next) => {
       page,
       pageSize,
       total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      totalPages: pageCount(total, pageSize),
       count: total,
       players: rows.map((r) => ({
         uuid: r.uuid,
