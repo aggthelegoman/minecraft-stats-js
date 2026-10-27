@@ -249,6 +249,10 @@ new primary. Merges are managed on the **Player merges** tab of `/admin`:
 - **Unmerge** — removes the member row. If legacy data had children pointing at
   that member, they are moved up to the group primary first.
 
+Merge lookups are cached in memory for up to 60 seconds. Changes made through
+the admin panel clear the cache immediately; if you edit `player_merges`
+directly in SQL, allow up to a minute for every page to see the change.
+
 Merged stats are aggregated in SQL through `MERGE_MAP_SQL` (`src/playerMerges.js`):
 player pages sum the primary + selected members, while per-stat top-player
 dialogs and the built-in leaderboards sum every account in the group and count

@@ -263,6 +263,44 @@ Median of five requests against the live database (74 players, remote DB):
 
 These measurements vary with the remote database's latency; the saving is the
 removed round trip, not a change to the SQL work itself. The remaining
-player-page latency is mostly the sequential identity/merge lookups that must
-resolve before the stat queries can start.
+first-request player-page latency is mostly the sequential identity/merge
+lookups that must resolve before the stat queries can start.
+
+## Follow-up: caching merge lookups (2026-10-26)
+
+Player and stats requests resolve the same identity/merge chain before running
+their stat queries. That chain was read from the remote database on every
+request, even though it only changes when an account is merged, unmerged, or
+auto-merged.
+
+`src/playerMerges.js` now keeps the resolved primary UUID and the full group of
+account UUIDs in small in-memory caches:
+
+- entries expire after 60 seconds, which covers direct database edits made by
+  another process;
+- manual merges, unmerges, and auto-merges clear the cache immediately, so
+  admin-panel changes are visible on the next request;
+- the cache is capped at 5,000 entries per lookup to keep memory bounded if the
+  site is given unusual input;
+- group arrays are copied on the way out so callers cannot mutate cached data.
+
+The first request after a restart still fills the cache, but it avoids one
+duplicate lookup. The browser then loads the player's stats, features, or
+advancements after the profile request, so those follow-up requests run with a
+warm cache.
+
+Measured on the live database with the same remote server, baseline and cached
+instances running side by side (39 ms round trip; median of five warm requests
+unless noted):
+
+| Request | Baseline | Cached | Saving |
+| ------- | -------: | -----: | -----: |
+| `/api/players/:id` (first request) | 393 ms | 330 ms | 63 ms |
+| `/api/players/:id` | 249 ms | 113 ms | 136 ms |
+| `/api/players/:id/stats/custom` | 227 ms | 90 ms | 137 ms |
+| `/api/players/:id/features` | 228 ms | 98 ms | 130 ms |
+| `/api/players/:id/advancements` | 248 ms | 106 ms | 142 ms |
+
+The saving is roughly three avoided remote round trips per warm request. No
+schema change is involved.
 

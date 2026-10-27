@@ -104,13 +104,51 @@ export async function listMerges() {
   }
 }
 
+// Merge lookups run on every player and stats request. Cache them briefly to
+// avoid repeating the same remote-database round trips, and clear the cache on
+// every write below so admin changes are visible immediately. The TTL covers
+// changes made directly in the database by another process.
+const MERGE_CACHE_TTL_MS = 60_000;
+const MERGE_CACHE_MAX_ENTRIES = 5000;
+const mergedUuidCache = new Map();
+const mergeGroupCache = new Map();
+
+function readCache(cache, key) {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    cache.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function writeCache(cache, key, value) {
+  if (!cache.has(key) && cache.size >= MERGE_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, { value, expiresAt: Date.now() + MERGE_CACHE_TTL_MS });
+}
+
+function clearMergeCache() {
+  mergedUuidCache.clear();
+  mergeGroupCache.clear();
+}
+
 /** Follow any legacy merge chain to its ultimate primary account. */
 export async function getMergedUuid(uuid) {
+  if (!uuid) return uuid;
+  const cached = readCache(mergedUuidCache, uuid);
+  if (cached !== undefined) return cached;
+
   let current = uuid;
   const seen = new Set();
+  const visited = [];
   try {
     while (current && !seen.has(current)) {
       seen.add(current);
+      visited.push(current);
       const [rows] = await pool.query(
         `SELECT primary_uuid FROM player_merges WHERE member_uuid = ? LIMIT 1`,
         [current]
@@ -122,10 +160,18 @@ export async function getMergedUuid(uuid) {
   } catch (err) {
     if (!isMissingTable(err)) throw err;
   }
-  return current || uuid;
+  const resolved = current || uuid;
+  for (const visitedUuid of visited) {
+    writeCache(mergedUuidCache, visitedUuid, resolved);
+  }
+  return resolved;
 }
 
 export async function getAllMergedUuids(uuid) {
+  if (!uuid) return [];
+  const cached = readCache(mergeGroupCache, uuid);
+  if (cached) return cached.slice();
+
   const primary = await getMergedUuid(uuid);
   let memberUuids = [];
   try {
@@ -142,7 +188,10 @@ export async function getAllMergedUuids(uuid) {
   } catch (err) {
     if (!isMissingTable(err)) throw err;
   }
-  return [...new Set([primary, ...memberUuids])];
+  const all = [...new Set([primary, ...memberUuids])];
+  writeCache(mergeGroupCache, uuid, all);
+  if (primary !== uuid) writeCache(mergeGroupCache, primary, all);
+  return all.slice();
 }
 
 export async function findAutoMergeCandidates() {
@@ -277,6 +326,7 @@ export async function applyAutoMerges() {
     }
   }
 
+  if (merged) clearMergeCache();
   return { merged, candidates: candidates.length };
 }
 
@@ -284,6 +334,8 @@ export async function mergePlayers(primaryUuid, memberUuid, source = 'manual') {
   if (!primaryUuid || !memberUuid) throw new Error('Both accounts are required');
   if (primaryUuid === memberUuid) throw new Error('Cannot merge a player with themselves');
 
+  // Make sure the chain resolution below sees the database, not a cached group.
+  clearMergeCache();
   const primaryResolved = await getMergedUuid(primaryUuid);
   if (primaryResolved === memberUuid) {
     throw new Error('Cannot merge a player into one of its own merged accounts');
@@ -312,6 +364,7 @@ export async function mergePlayers(primaryUuid, memberUuid, source = 'manual') {
     );
 
     await conn.commit();
+    clearMergeCache();
     return { primary_uuid: primaryResolved, member_uuid: memberUuid };
   } catch (err) {
     try {
@@ -326,6 +379,7 @@ export async function mergePlayers(primaryUuid, memberUuid, source = 'manual') {
 }
 
 export async function unmergePlayer(memberUuid) {
+  clearMergeCache();
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -348,6 +402,7 @@ export async function unmergePlayer(memberUuid) {
 
     const [res] = await conn.query(`DELETE FROM player_merges WHERE member_uuid = ?`, [memberUuid]);
     await conn.commit();
+    clearMergeCache();
     return { unmerged: res.affectedRows > 0 };
   } catch (err) {
     try {
