@@ -228,3 +228,41 @@ filtered to blocks, tools or other items.
 | B (lookup table) | ~0.3 ms per query, and flat as the server grows | ~0 (round trip dominates) |
 | E (DB on same host) | ~39 ms per query | ~39 ms per query |
 
+## Follow-up: ordering independent queries (2026-10-26)
+
+Once the per-category counts were collapsed, the remaining avoidable cost was
+**sequential independent reads**. A count query and its page query do not need
+to wait for each other, and the same is true for several parts of the player
+page and server-wide views.
+
+The API now:
+
+- runs count + page together (`queryCountAndPage()` in `src/routes/api.js`);
+- loads the player's advancement summary, category counts, and custom-tab
+  breakdown together;
+- runs the count, rows, and namespace list for the advancements view together;
+- loads the two halves of the Datapack Features view together;
+- parses pagination, direction, and advancement kinds in one place.
+
+On the front end, the players list can render hundreds of links before the
+first merge-summary response arrives. `loadMergedSet()` now caches the in-flight
+request instead of issuing one request per link. A DOM test with 50 visible rows
+confirmed exactly one `/api/merges/summary` request and one `/api/players`
+request.
+
+Median of five requests against the live database (74 players, remote DB):
+
+| Endpoint | Before | After |
+| -------- | -----: | ----: |
+| `/api/players` (50 rows) | 146 ms | 47 ms |
+| `/api/players/:id` | 400 ms | 224 ms |
+| `/api/players/:id/stats/custom` | 276 ms | 222 ms |
+| `/api/leaderboards/playtime` | 99 ms | 55 ms |
+| `/api/advancements/:id/players` | 100 ms | 54 ms |
+| `/api/features` | 174 ms | 91 ms |
+
+These measurements vary with the remote database's latency; the saving is the
+removed round trip, not a change to the SQL work itself. The remaining
+player-page latency is mostly the sequential identity/merge lookups that must
+resolve before the stat queries can start.
+
