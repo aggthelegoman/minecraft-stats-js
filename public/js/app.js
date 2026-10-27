@@ -82,18 +82,30 @@ function headImg(name, size = 24) {
 
 let _mergedSet = null;
 let _mergedSummary = [];
-async function loadMergedSet() {
-  if (_mergedSet) return _mergedSet;
-  try {
-    const d = await api('/merges/summary');
-    _mergedSummary = d.merged || [];
-    _mergedSet = new Set(_mergedSummary.map((m) => m.primary));
-  } catch (err) {
-    console.warn('Could not load merged-account summary; merge badges will be hidden.', err);
-    _mergedSummary = [];
-    _mergedSet = new Set();
-  }
-  return _mergedSet;
+let _mergedPromise = null;
+function loadMergedSet() {
+  if (_mergedSet) return Promise.resolve(_mergedSet);
+  if (_mergedPromise) return _mergedPromise;
+
+  // Keep the in-flight request, not just its result. A players table can render
+  // hundreds of links before the first response arrives, and without this every
+  // link would fetch the same merge summary again.
+  _mergedPromise = api('/merges/summary')
+    .then((d) => {
+      _mergedSummary = d.merged || [];
+      _mergedSet = new Set(_mergedSummary.map((m) => m.primary));
+      return _mergedSet;
+    })
+    .catch((err) => {
+      console.warn('Could not load merged-account summary; merge badges will be hidden.', err);
+      _mergedSummary = [];
+      _mergedSet = new Set();
+      return _mergedSet;
+    })
+    .finally(() => {
+      _mergedPromise = null;
+    });
+  return _mergedPromise;
 }
 
 function playerLink(name) {
