@@ -54,7 +54,6 @@ def load_config(path: pathlib.Path) -> dict:
     except KeyError as exc:
         raise KeyError(f"Missing config key: {exc}") from exc
 
-    world_path = pathlib.Path(parser["paths"]["world_path"]).expanduser()
     classification_path = parser.get(
         "classification", "config_path", fallback="config/advancement-classification.json"
     )
@@ -227,7 +226,7 @@ def parse_advancements(path: pathlib.Path, classifier: Classifier) -> List[Tuple
 # schema helpers
 # ---------------------------------------------------------------------------
 
-def ensure_players_table(conn: MySQLConnection, schema: str) -> None:
+def ensure_players_table(conn: MySQLConnection) -> None:
     create_sql = """
     CREATE TABLE IF NOT EXISTS `players` (
         uuid CHAR(36) PRIMARY KEY,
@@ -430,7 +429,7 @@ def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
     kind_counts = {"achievement": 0, "tutorial": 0, "recipe": 0}
 
     try:
-        ensure_players_table(conn, mysql_cfg["database"])
+        ensure_players_table(conn)
         ensure_advancements_table(conn, table)
 
         processed = 0

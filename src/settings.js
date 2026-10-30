@@ -22,7 +22,8 @@ export async function getSetting(key, fallback = null) {
     return value;
   } catch (err) {
     if (isMissingTable(err)) {
-      cache.set(key, fallback);
+      // Do not cache this: the table may be created later in the process's
+      // lifetime, and a cached fallback would then hide the real value.
       return fallback;
     }
     throw err;

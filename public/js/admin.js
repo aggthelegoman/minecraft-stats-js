@@ -8,23 +8,6 @@ const app = document.getElementById('app');
 // helpers
 // ---------------------------------------------------------------------------
 
-function h(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === null || value === undefined || value === false) continue;
-    if (key === 'class') node.className = value;
-    else if (key === 'html') node.innerHTML = value;
-    else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
-    else if (key === 'dataset') Object.assign(node.dataset, value);
-    else node.setAttribute(key, value === true ? '' : value);
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return node;
-}
-
 function slugify(text) {
   return String(text || '')
     .toLowerCase()
@@ -32,19 +15,6 @@ function slugify(text) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
-}
-
-function prettifyId(id) {
-  if (!id) return '—';
-  const idx = id.indexOf(':');
-  const ns = idx === -1 ? 'minecraft' : id.slice(0, idx);
-  const p = idx === -1 ? id : id.slice(idx + 1);
-  const human = (s) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  const segs = p.split('/').filter(Boolean);
-  let label;
-  if (segs.length > 1) label = `${human(segs[0])}: ${human(segs[segs.length - 1])}`;
-  else label = human(segs[0] || id);
-  return ns === 'minecraft' ? label : `${label} · ${ns}`;
 }
 
 function formatNumber(n) {
@@ -61,18 +31,6 @@ async function api(path, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
-}
-
-function initTheme() {
-  const saved = localStorage.getItem('theme');
-  if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
-  document.getElementById('theme-toggle').addEventListener('click', () => {
-    const current = document.documentElement.dataset.theme
-      || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    const next = current === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem('theme', next);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -676,17 +634,27 @@ function renderConsole() {
     h('button', { type: 'button', onclick: () => showTab('sync') }, 'Sync'));
 
   const TAB_ORDER = ['sql', 'items', 'merges', 'sync'];
+  const rendered = new Set();
 
   function showTab(which) {
     [...tabs.children].forEach((btn, i) => {
       btn.classList.toggle('active', TAB_ORDER[i] === which);
     });
-    if (which === 'sync') renderSyncView(syncView);
     const selected =
       which === 'items' ? itemsView
       : which === 'merges' ? mergesView
       : which === 'sync' ? syncView
       : sqlView;
+    // Build a tab on first visit only. The items and merges views issue API
+    // requests when they mount, so rendering them all at login made the admin
+    // page fetch data the user had not asked for.
+    if (!rendered.has(which)) {
+      rendered.add(which);
+      if (which === 'items') renderItemsView(itemsView);
+      else if (which === 'merges') renderMergesView(mergesView);
+      else if (which === 'sync') renderSyncView(syncView);
+      else renderSqlView(sqlView);
+    }
     view.replaceChildren(selected);
   }
 
@@ -698,9 +666,6 @@ function renderConsole() {
     view
   );
 
-  renderSqlView(sqlView);
-  renderItemsView(itemsView);
-  renderMergesView(mergesView);
   showTab('sql');
 }
 

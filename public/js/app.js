@@ -25,37 +25,6 @@ async function api(path) {
   return body;
 }
 
-function h(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === null || value === undefined || value === false) continue;
-    if (key === 'class') node.className = value;
-    else if (key === 'html') node.innerHTML = value;
-    else if (key.startsWith('on') && typeof value === 'function') {
-      node.addEventListener(key.slice(2), value);
-    } else if (key === 'dataset') Object.assign(node.dataset, value);
-    else node.setAttribute(key, value === true ? '' : value);
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return node;
-}
-
-function prettifyId(id) {
-  if (!id) return '—';
-  const idx = id.indexOf(':');
-  const ns = idx === -1 ? 'minecraft' : id.slice(0, idx);
-  const p = idx === -1 ? id : id.slice(idx + 1);
-  const human = (s) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  const segs = p.split('/').filter(Boolean);
-  let label;
-  if (segs.length > 1) label = `${human(segs[0])}: ${human(segs[segs.length - 1])}`;
-  else label = human(segs[0] || id);
-  return ns === 'minecraft' ? label : `${label} · ${ns}`;
-}
-
 function formatValue(value, col) {
   if (value === null || value === undefined) return '—';
   if (col && col.numeric) {
@@ -162,29 +131,23 @@ function showError(err) {
 }
 
 // ---------------------------------------------------------------------------
-// theme
-// ---------------------------------------------------------------------------
-
-function initTheme() {
-  const saved = localStorage.getItem('theme');
-  if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
-  document.getElementById('theme-toggle').addEventListener('click', () => {
-    const current = document.documentElement.dataset.theme
-      || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    const next = current === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem('theme', next);
-  });
-}
-
-// ---------------------------------------------------------------------------
 // routing
 // ---------------------------------------------------------------------------
+
+function decodePathPart(part) {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    // A malformed escape should show a normal "not found" page, not leave the
+    // previous view stuck on its loading state.
+    return part;
+  }
+}
 
 function parseHash() {
   const raw = location.hash.replace(/^#/, '') || '/';
   const [pathPart, queryPart] = raw.split('?');
-  const parts = pathPart.split('/').filter(Boolean).map(decodeURIComponent);
+  const parts = pathPart.split('/').filter(Boolean).map(decodePathPart);
   const query = Object.fromEntries(new URLSearchParams(queryPart || ''));
   return { parts, query };
 }
@@ -193,7 +156,8 @@ function setQuery(patch) {
   const { parts, query } = parseHash();
   const next = { ...query, ...patch };
   for (const [k, v] of Object.entries(next)) {
-    if (v === null || v === undefined || v === '') delete next[k];
+    // `kind=''` is meaningful: it means "no advancement types selected".
+    if (v === null || v === undefined || (v === '' && k !== 'kind')) delete next[k];
   }
   const path = '/' + parts.map(encodeURIComponent).join('/');
   const qs = new URLSearchParams(next).toString();

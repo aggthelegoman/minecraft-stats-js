@@ -76,6 +76,13 @@ async function truncateAll(conn) {
     'player_stats',
     ...STAT_CATEGORIES.map(tableForCategory),
     'players',
+    // App-owned state that refers to the rows above. Leaving these behind
+    // makes a reseed inherit merges/settings/leaderboards from the old data.
+    'player_merges',
+    'item_class',
+    'custom_leaderboards',
+    'merge_settings',
+    'app_settings',
   ];
   for (const t of tables) {
     await conn.query(`TRUNCATE TABLE \`${t}\``);

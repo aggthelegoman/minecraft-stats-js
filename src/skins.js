@@ -1,5 +1,5 @@
 import { PNG } from 'pngjs';
-import { DEFAULT_FLOODGATE_PREFIX, xuidFromFloodgateUuid } from './bedrock.js';
+import { xuidFromFloodgateUuid } from './bedrock.js';
 
 // ---------------------------------------------------------------------------
 // Bedrock / Floodgate skin support
@@ -22,15 +22,6 @@ const MAX_HEAD_BYTES = 512 * 1024;
 
 /** Player names that are safe to use as a single file name. */
 export const HEAD_NAME_RE = /^[A-Za-z0-9_.\- +*]{1,32}$/;
-
-/**
- * Compatibility helper for callers that only have a name. The authoritative
- * check is `isFloodgatePlayer({ name, uuid }, prefix)` in src/bedrock.js; a
- * Floodgate UUID is reliable even when the server uses no username prefix.
- */
-export function isBedrockName(name, prefix = DEFAULT_FLOODGATE_PREFIX) {
-  return Boolean(prefix) && typeof name === 'string' && name.startsWith(prefix);
-}
 
 // Re-export for existing scripts that import it from this module.
 export { xuidFromFloodgateUuid };

@@ -1,0 +1,26 @@
+# Git / local state
+.git
+.gitignore
+.github
+node_modules
+npm-debug.log*
+
+# Local configuration and secrets
+.env
+.env.*
+.devdb
+
+# Generated or local-only data
+data
+incoming
+sample-data
+player_skins
+*.log
+
+# Python ingestion tooling is not used by the web container
+ingest
+__pycache__
+*.pyc
+
+# Documentation is not needed at runtime
+docs

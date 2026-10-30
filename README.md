@@ -175,6 +175,52 @@ Consequences:
 Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from making outbound requests;
 new players then show the placeholder until `npm run fetch-heads` is run.
 
+### Docker
+
+The repository includes a production-oriented `Dockerfile`, `.dockerignore`,
+and `docker-compose.yml`. The image runs as the non-root `node` user and
+installs only production dependencies.
+
+```bash
+cp .env.example .env      # edit DB_* and admin credentials first
+docker compose up -d --build
+docker compose logs -f
+```
+
+The app is then available at `http://localhost:3000` (or the `PORT` value in
+`.env`). Cached player heads live in the `player_skins` named volume, so they
+survive container rebuilds.
+
+**Connecting to MariaDB from the container.** `127.0.0.1` inside a container
+means the container itself, not the host. Choose the address that matches your
+setup:
+
+- MariaDB on the Docker host: set `DB_HOST=host.docker.internal` in `.env`.
+  The Compose file adds the `host-gateway` mapping needed on Linux.
+- MariaDB in another container: set `DB_HOST` to that service/container name
+  and put both containers on the same Docker network.
+- MariaDB on another machine: use its hostname or IP address.
+
+The container health check calls `GET /api/health`, which runs `SELECT 1`
+against the configured database and returns HTTP 503 when it is unreachable.
+
+To run without Compose:
+
+```bash
+docker build -t minecraft-stats-js .
+docker run -d --name minecraft-stats \
+  --env-file .env \
+  -e DB_HOST=host.docker.internal \
+  -p 3000:3000 \
+  --add-host=host.docker.internal:host-gateway \
+  -v minecraft-stats-skins:/app/player_skins \
+  minecraft-stats-js
+```
+
+The Python ingestion script in `ingest/` is intentionally not included in the
+web image. Run it on the host (or in a separate Python container) against the
+same database.
+
 ### Local development with sample data
 
 `npm run db:seed` rebuilds every stats table from the JSON files in `DATA_DIR`
@@ -483,4 +529,5 @@ visible because a player has touched them.
 
 - **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
   query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
-- **M3** — containerisation, a read-only REST API, and multi-tenant/SaaS hooks.
+- **M3 (partly done)** — containerisation (Dockerfile + Compose); still planned:
+  a read-only REST API and multi-tenant/SaaS hooks.

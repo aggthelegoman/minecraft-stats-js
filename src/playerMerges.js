@@ -58,12 +58,12 @@ function levenshtein(a, b) {
 // Only fuzzy-match names long enough to make a typo meaningful. Short names are
 // matched exactly (after stripping the Floodgate prefix/separators) to avoid
 // merging unrelated players such as "bob" and "bobby".
-function isSimilar(a, b) {
+function isSimilar(a, b, distance = levenshtein(a, b)) {
   if (!a || !b) return false;
   if (a === b) return true;
   if (Math.min(a.length, b.length) < 4) return false;
   if (Math.abs(a.length - b.length) > 2) return false;
-  return levenshtein(a, b) <= 2;
+  return distance <= 2;
 }
 
 export async function getMergeSettings() {
@@ -246,13 +246,30 @@ export async function findAutoMergeCandidates() {
 
     if (!matches.length) {
       match = 'fuzzy';
-      matches = java
-        .filter((j) => isSimilar(j.norm, b.norm) || isSimilar(j.base, b.base))
-        .sort(
-          (x, y) =>
-            levenshtein(x.norm, b.norm) - levenshtein(y.norm, b.norm) ||
-            x.name.localeCompare(y.name)
-        );
+      // Score each Java account once instead of recomputing Levenshtein in the
+      // filter and again on every comparison in sort().
+      const scored = [];
+      for (const j of java) {
+        // Cheap length gate first: isSimilar() rejects these anyway, and
+        // skipping them avoids running Levenshtein over every player.
+        const normClose = Math.abs(j.norm.length - b.norm.length) <= 2;
+        const baseClose = Math.abs(j.base.length - b.base.length) <= 2;
+        if (!normClose && !baseClose) continue;
+        const normDistance = levenshtein(j.norm, b.norm);
+        const baseDistance = levenshtein(j.base, b.base);
+        if (
+          isSimilar(j.norm, b.norm, normDistance) ||
+          isSimilar(j.base, b.base, baseDistance)
+        ) {
+          scored.push({ player: j, distance: normDistance });
+        }
+      }
+      scored.sort(
+        (x, y) =>
+          x.distance - y.distance ||
+          x.player.name.localeCompare(y.player.name)
+      );
+      matches = scored.map((entry) => entry.player);
     }
 
     for (const j of matches) {

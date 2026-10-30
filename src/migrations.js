@@ -45,23 +45,6 @@ export async function addColumnIfMissing(table, column, definition) {
   return true;
 }
 
-/** Add an index when an older install does not have it yet. */
-export async function addIndexIfMissing(table, index, definition) {
-  table = identifier(table, 'table name');
-  index = identifier(index, 'index name');
-  if (!(await tableExists(table))) return false;
-  const [[row]] = await pool.query(
-    `SELECT COUNT(*) AS n
-       FROM information_schema.STATISTICS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
-    [table, index]
-  );
-  if (Number(row?.n) > 0) return false;
-  await pool.query(`ALTER TABLE \`${table}\` ADD INDEX \`${index}\` ${definition}`);
-  console.log(`  ${table}: added index "${index}"`);
-  return true;
-}
-
 /**
  * Read the character set/collation of a source column.
  *

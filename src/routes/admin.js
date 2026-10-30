@@ -41,15 +41,12 @@ import {
 } from '../itemClass.js';
 import { listItems, classifyItems, setPinned, ITEM_FILTERS, CLASS_CHOICES } from '../itemAdmin.js';
 import { syncHeads, isHeadSyncRunning } from '../headSync.js';
+import { isReadOnlyStatement } from '../sqlGuard.js';
 
 export const adminRouter = express.Router();
 
 const MAX_RESULT_ROWS = 1000;
 const QUERY_TIMEOUT_MS = 15000;
-
-// A statement that is considered a write and needs an explicit opt-in.
-const WRITE_RE =
-  /^\s*(insert|update|delete|replace|drop|alter|create|truncate|rename|grant|revoke|load|call|set|use|lock|unlock|analyze|optimize|repair|flush|kill)\b/i;
 
 // ---------------------------------------------------------------------------
 // auth (public)
@@ -81,7 +78,9 @@ adminRouter.post('/logout', (_req, res) => {
 
 adminRouter.get('/session', (req, res) => {
   const cookies = parseCookies(req.headers.cookie);
-  res.json({ authenticated: verifyToken(cookies[COOKIE_NAME]), user: config.admin.user });
+  const authenticated = verifyToken(cookies[COOKIE_NAME]);
+  // Only reveal the configured admin name to an authenticated session.
+  res.json(authenticated ? { authenticated: true, user: config.admin.user } : { authenticated: false });
 });
 
 // ---------------------------------------------------------------------------
@@ -96,7 +95,7 @@ adminRouter.post('/query', async (req, res, next) => {
     const allowWrite = Boolean(req.body?.allowWrite);
     if (!sql) return res.status(400).json({ error: 'No SQL provided' });
 
-    if (WRITE_RE.test(sql) && !allowWrite) {
+    if (!allowWrite && !isReadOnlyStatement(sql)) {
       return res.status(400).json({
         error: 'This looks like a write statement. Tick “allow write” to run it.',
       });

@@ -220,11 +220,12 @@ function normaliseItems(items) {
  * @param {string[]} items   stat keys
  * @param {string} cls       'block' | 'tool' | 'other'
  * @param {{pin?: boolean}} opts  pin = also mark "do not auto-classify"
- * @returns {Promise<{updated: number, cls: string, pinned: boolean}>}
+ * @returns {Promise<{updated: number, cls: string, pinned?: boolean}>} `pinned`
+ *   is only present when the caller asked to pin the items.
  */
 export async function classifyItems(items, cls, { pin = false } = {}) {
   const keys = normaliseItems(items);
-  if (!keys.length) return { updated: 0, cls, pinned: false };
+  if (!keys.length) return { updated: 0, cls };
   if (!CLASS_CHOICES.includes(cls)) {
     throw new Error(`Unknown classification "${cls}".`);
   }
@@ -241,7 +242,9 @@ export async function classifyItems(items, cls, { pin = false } = {}) {
      ON DUPLICATE KEY UPDATE cls = VALUES(cls), source = 'manual'${pinClause}`,
     params
   );
-  return { updated: res.affectedRows, cls, pinned: Boolean(pin) };
+  return pin
+    ? { updated: res.affectedRows, cls, pinned: true }
+    : { updated: res.affectedRows, cls };
 }
 
 /**

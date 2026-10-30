@@ -18,6 +18,7 @@ import { parseOrigin, andOriginCondition, originCondition } from '../origin.js';
 export const apiRouter = express.Router();
 
 const MAX_PAGE_SIZE = 200;
+const CUSTOM_LEADERBOARD_TIMEOUT_MS = 10000;
 
 /**
  * Run a count query and its page query at the same time. They are independent
@@ -26,10 +27,13 @@ const MAX_PAGE_SIZE = 200;
  *
  * The count query must expose its result as a column named `total`.
  */
-async function queryCountAndPage(countSql, countParams, pageSql, pageParams) {
+async function queryCountAndPage(countSql, countParams, pageSql, pageParams, { timeoutMs } = {}) {
+  const run = (sql, params) =>
+    timeoutMs ? pool.query({ sql, timeout: timeoutMs }, params) : pool.query(sql, params);
+
   const [countResult, pageResult] = await Promise.all([
-    pool.query(countSql, countParams),
-    pool.query(pageSql, pageParams),
+    run(countSql, countParams),
+    run(pageSql, pageParams),
   ]);
   return {
     total: Number(countResult[0]?.[0]?.total ?? 0),
@@ -58,14 +62,21 @@ function pageCount(total, pageSize) {
 
 const ADVANCEMENT_KINDS = ['achievement', 'tutorial', 'recipe'];
 
-/** Parse the repeatable/comma-separated `kind` filter used by advancement APIs. */
+/**
+ * Parse the repeatable/comma-separated `kind` filter used by advancement APIs.
+ *
+ * An absent value means the default (achievements + datapack features). An
+ * explicitly empty value means "no kinds", which the UI uses when every
+ * checkbox is cleared.
+ */
 function parseKinds(value) {
-  const requested = String(value ?? 'achievement,tutorial')
+  if (value === undefined || value === null) return ['achievement', 'tutorial'];
+
+  const requested = String(value)
     .split(',')
     .map((s) => s.trim())
     .filter((s) => ADVANCEMENT_KINDS.includes(s));
-  const kinds = [...new Set(requested)];
-  return kinds.length ? kinds : ['achievement', 'tutorial'];
+  return [...new Set(requested)];
 }
 
 /** Resolve a leaderboard id to either a built-in or a saved custom definition. */
@@ -73,17 +84,25 @@ async function resolveLeaderboard(id) {
   const builtin = getLeaderboard(id);
   if (builtin) return builtin;
   const row = await getCustomLeaderboard(id);
-  return row ? toDefinition(row) : null;
+  if (!row) return null;
+  try {
+    return toDefinition(row);
+  } catch (err) {
+    console.warn(`[leaderboards] ignoring custom leaderboard "${id}": ${err.message}`);
+    return null;
+  }
 }
 
 /**
  * UUIDs to use for a player-page request. The default is every account in the
  * primary's merge group, but the UI can ask for a subset with
- * `?accounts=Name1,Name2` (used by the account checkboxes).
+ * `?accounts=Name1,Name2` (used by the account checkboxes). `requestedUuid` is
+ * the account named in the URL, which matters for the raw/unmerged views of a
+ * merged member.
  */
-async function resolvePlayerUuids(player, req) {
+async function resolvePlayerUuids(player, req, requestedUuid = player.uuid) {
   const merge = req.query.merge !== '0' && req.query.raw !== '1';
-  if (!merge) return [player.uuid];
+  if (!merge) return [requestedUuid];
 
   const all = await getAllMergedUuids(player.uuid);
   if (all.length <= 1) return all;
@@ -228,6 +247,20 @@ function addCustomMergeFilter(sql) {
 // meta
 // ---------------------------------------------------------------------------
 
+/**
+ * Liveness/readiness probe for container orchestration. It verifies that the
+ * process can reach the database without depending on any ingestion table, so
+ * an empty-but-reachable database still reports healthy.
+ */
+apiRouter.get('/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ ok: true });
+  } catch {
+    res.status(503).json({ ok: false, error: 'Database unavailable' });
+  }
+});
+
 apiRouter.get('/meta', async (_req, res, next) => {
   try {
     let player_count;
@@ -261,15 +294,24 @@ apiRouter.get('/meta', async (_req, res, next) => {
 apiRouter.get('/leaderboards', async (_req, res, next) => {
   try {
     const custom = await listCustomLeaderboards();
+    const customMeta = custom.flatMap((row) => {
+      try {
+        const def = toDefinition(row);
+        return [{
+          id: def.id,
+          title: def.title,
+          description: def.description,
+          options: [],
+          custom: true,
+        }];
+      } catch (err) {
+        console.warn(`[leaderboards] skipping custom leaderboard "${row.slug}": ${err.message}`);
+        return [];
+      }
+    });
     res.json([
       ...leaderboards.map(leaderboardMeta),
-      ...custom.map((row) => ({
-        id: row.slug,
-        title: row.title,
-        description: row.description || 'Custom leaderboard',
-        options: [],
-        custom: true,
-      })),
+      ...customMeta,
     ]);
   } catch (err) {
     next(err);
@@ -313,7 +355,10 @@ apiRouter.get('/leaderboards/:id', async (req, res, next) => {
         `SELECT COUNT(*) AS total FROM (${sql}) AS t`,
         params,
         `SELECT * FROM (${sql}) AS t ORDER BY \`${sort}\` ${dir} LIMIT ? OFFSET ?`,
-        [...params, pageSize, offset]
+        [...params, pageSize, offset],
+        // Saved leaderboards contain arbitrary SQL, so bound how long a
+        // public request can keep the database busy.
+        { timeoutMs: lb.custom ? CUSTOM_LEADERBOARD_TIMEOUT_MS : undefined }
       );
 
     // If optional tables (player_merges / item_class) are missing, retry with
@@ -457,6 +502,8 @@ apiRouter.get('/players', async (req, res, next) => {
 async function findPlayer(nameOrUuid) {
   // Find the account the URL names, then resolve any merge chain to the
   // primary. This also makes /player/<member-name> show the group's page.
+  // `requestedUuid` is the account that was actually named, so raw / unmerged
+  // views can still target a member instead of falling back to the primary.
   const [rows] = await pool.query(
     `SELECT uuid, name, first_seen, last_seen
        FROM players
@@ -468,7 +515,7 @@ async function findPlayer(nameOrUuid) {
   if (!found) return null;
 
   const primaryUuid = await getMergedUuid(found.uuid);
-  if (primaryUuid === found.uuid) return found;
+  if (primaryUuid === found.uuid) return { player: found, requestedUuid: found.uuid };
 
   const [primaryRows] = await pool.query(
     `SELECT uuid, name, first_seen, last_seen
@@ -477,7 +524,10 @@ async function findPlayer(nameOrUuid) {
       LIMIT 1`,
     [primaryUuid]
   );
-  return primaryRows[0] || found;
+  return {
+    player: primaryRows[0] || found,
+    requestedUuid: found.uuid,
+  };
 }
 
 apiRouter.get('/players/:id', async (req, res, next) => {
@@ -487,10 +537,11 @@ apiRouter.get('/players/:id', async (req, res, next) => {
       return res.status(400).json({ error: 'Unknown content origin' });
     }
 
-    const player = await findPlayer(req.params.id);
-    if (!player) return res.status(404).json({ error: 'Player not found' });
+    const found = await findPlayer(req.params.id);
+    if (!found) return res.status(404).json({ error: 'Player not found' });
+    const { player, requestedUuid } = found;
 
-    const uuids = await resolvePlayerUuids(player, req);
+    const uuids = await resolvePlayerUuids(player, req, requestedUuid);
 
     const loadAdvancementSummary = async () => {
       try {
@@ -673,9 +724,10 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
         return res.status(400).json({ error: 'Unknown custom stat group' });
       }
 
-      const player = await findPlayer(req.params.id);
-      if (!player) return res.status(404).json({ error: 'Player not found' });
-      const uuids = await resolvePlayerUuids(player, req);
+      const found = await findPlayer(req.params.id);
+      if (!found) return res.status(404).json({ error: 'Player not found' });
+      const { player, requestedUuid } = found;
+      const uuids = await resolvePlayerUuids(player, req, requestedUuid);
       const placeholders = uuids.map(() => '?').join(',');
 
       const keys = CUSTOM_GROUPS[group].keys || [];
@@ -739,9 +791,10 @@ apiRouter.get('/players/:id/stats/:category', async (req, res, next) => {
     if (!isUsedGroupCategory && !STAT_CATEGORY_SET.has(category)) {
       return res.status(400).json({ error: 'Unknown stat category' });
     }
-    const player = await findPlayer(req.params.id);
-    if (!player) return res.status(404).json({ error: 'Player not found' });
-    const uuids = await resolvePlayerUuids(player, req);
+    const found = await findPlayer(req.params.id);
+    if (!found) return res.status(404).json({ error: 'Player not found' });
+    const { player, requestedUuid } = found;
+    const uuids = await resolvePlayerUuids(player, req, requestedUuid);
     const placeholders = uuids.map(() => '?').join(',');
 
     // Virtual `used_*` categories are filtered views of player_stats_used.
@@ -815,9 +868,10 @@ apiRouter.get('/players/:id/features', async (req, res, next) => {
       return res.status(400).json({ error: 'Unknown content origin' });
     }
 
-    const player = await findPlayer(req.params.id);
-    if (!player) return res.status(404).json({ error: 'Player not found' });
-    const uuids = await resolvePlayerUuids(player, req);
+    const found = await findPlayer(req.params.id);
+    if (!found) return res.status(404).json({ error: 'Player not found' });
+    const { player, requestedUuid } = found;
+    const uuids = await resolvePlayerUuids(player, req, requestedUuid);
     const placeholders = uuids.map(() => '?').join(',');
     let rows = [];
     try {
@@ -853,9 +907,10 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
       return res.status(400).json({ error: 'Unknown content origin' });
     }
 
-    const player = await findPlayer(req.params.id);
-    if (!player) return res.status(404).json({ error: 'Player not found' });
-    const uuids = await resolvePlayerUuids(player, req);
+    const found = await findPlayer(req.params.id);
+    if (!found) return res.status(404).json({ error: 'Player not found' });
+    const { player, requestedUuid } = found;
+    const uuids = await resolvePlayerUuids(player, req, requestedUuid);
     const placeholders = uuids.map(() => '?').join(',');
 
     const kinds = parseKinds(req.query.kind);
@@ -869,7 +924,11 @@ apiRouter.get('/players/:id/advancements', async (req, res, next) => {
     let total = 0;
     let rows = [];
     try {
-      const where = [`uuid IN (${placeholders})`, `done = 1`, `kind IN (${kinds.map(() => '?').join(', ')})`];
+      // An empty selection must match nothing; `IN ()` is invalid SQL.
+      const kindWhere = kinds.length
+        ? `kind IN (${kinds.map(() => '?').join(', ')})`
+        : '1 = 0';
+      const where = [`uuid IN (${placeholders})`, `done = 1`, kindWhere];
       const originWhere = originCondition(origin, 'advancement_id');
       if (originWhere) where.push(originWhere);
       const params = [...uuids, ...kinds];
@@ -937,7 +996,7 @@ apiRouter.get('/features', async (_req, res, next) => {
       try {
         const [rows] = await pool.query(
           `SELECT pa.advancement_id, pa.namespace,
-                  COUNT(DISTINCT map.primary_uuid) AS players,
+                  COUNT(DISTINCT CASE WHEN pa.done = 1 THEN map.primary_uuid END) AS players,
                   COUNT(*) AS seen_by
            FROM player_advancements pa
            JOIN ${MERGE_MAP_SQL} map ON map.uuid = pa.uuid
@@ -1005,7 +1064,11 @@ apiRouter.get('/advancements', async (req, res, next) => {
     let rows = [];
     let availableNamespaces = [];
     try {
-      const where = [`kind IN (${kinds.map(() => '?').join(', ')})`, 'done = 1'];
+      // An empty selection must match nothing; `IN ()` is invalid SQL.
+      const kindWhere = kinds.length
+        ? `kind IN (${kinds.map(() => '?').join(', ')})`
+        : '1 = 0';
+      const where = [kindWhere, 'done = 1'];
       const params = [...kinds];
       if (namespaces.length) {
         where.push(`namespace IN (${namespaces.map(() => '?').join(', ')})`);

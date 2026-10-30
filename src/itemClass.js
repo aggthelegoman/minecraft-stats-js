@@ -21,13 +21,9 @@
 import { pool } from './db.js';
 import { config } from './config.js';
 import { ITEM_CLASS_TABLE, ITEM_CLASS, itemClassExpression } from './usedGroups.js';
-import { addColumnIfMissing } from './migrations.js';
+import { addColumnIfMissing, getColumnCollation } from './migrations.js';
 
 export { ITEM_CLASS_TABLE, ITEM_CLASS };
-
-// Used when the source tables cannot be inspected (e.g. they do not exist yet).
-const FALLBACK_CHARSET = 'utf8mb4';
-const FALLBACK_COLLATION = 'utf8mb4_unicode_ci';
 
 let ready = false;
 let refreshTimer = null;
@@ -52,31 +48,6 @@ export function itemClassStatus() {
 }
 
 /**
- * The collation of `player_stats_used.stat_key`.
- *
- * This matters: MySQL/MariaDB refuse to compare two columns whose collations
- * differ ("Illegal mix of collations", error 1267). The live database may use a
- * different collation than our schema (e.g. utf8mb4_general_ci vs
- * utf8mb4_unicode_ci), so the lookup table copies whatever the source uses
- * instead of hardcoding one.
- */
-async function sourceCollation() {
-  try {
-    const [[row]] = await pool.query(
-      `SELECT CHARACTER_SET_NAME AS cs, COLLATION_NAME AS co
-         FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME = 'player_stats_used'
-          AND COLUMN_NAME = 'stat_key'`
-    );
-    if (row && row.cs && row.co) return { cs: row.cs, co: row.co };
-  } catch {
-    // fall through to the default
-  }
-  return { cs: FALLBACK_CHARSET, co: FALLBACK_COLLATION };
-}
-
-/**
  * Create the lookup table if it does not exist. Safe to call repeatedly.
  *
  * The table carries two extra columns beyond the classification itself:
@@ -93,7 +64,7 @@ async function sourceCollation() {
 export async function ensureItemClassTable() {
   if (!config.itemClass.enabled) return false;
   try {
-    const { cs, co } = await sourceCollation();
+    const { cs, co } = await getColumnCollation('player_stats_used', 'stat_key');
     await pool.query(
       `CREATE TABLE IF NOT EXISTS ${ITEM_CLASS_TABLE} (
          stat_key   VARCHAR(160) NOT NULL,

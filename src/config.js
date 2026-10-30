@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, '..');
 
+function intFromEnv(name, fallback) {
+  const value = parseInt(process.env[name] || '', 10);
+  return Number.isFinite(value) ? value : fallback;
+}
+
 export const config = {
   port: parseInt(process.env.PORT || '3000', 10),
 
@@ -61,6 +66,6 @@ export const config = {
     // when a new item appears in the mined/broken tables, so a few minutes of
     // lag is invisible. Set ITEM_CLASS_REFRESH_MS=0 to only rebuild at startup
     // and on demand.
-    refreshMs: parseInt(process.env.ITEM_CLASS_REFRESH_MS || '300000', 10),
+    refreshMs: intFromEnv('ITEM_CLASS_REFRESH_MS', 300000),
   },
 };

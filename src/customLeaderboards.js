@@ -1,8 +1,11 @@
 import { pool } from './db.js';
 import { isMissingTable } from './ensureTables.js';
+import { isReadOnlyStatement, isSelectStatement } from './sqlGuard.js';
 
 // Saved leaderboards created from the admin SQL playground. Each row holds a
 // single SELECT; the leaderboard API wraps it exactly like the built-in ones.
+
+const DESCRIBE_TIMEOUT_MS = 10000;
 
 // mysql2 field type codes that should be treated as numeric.
 const NUMERIC_TYPES = new Set([0, 1, 2, 3, 4, 5, 8, 9, 13, 246]);
@@ -33,8 +36,11 @@ export function validateSelect(sql) {
   if (cleaned.includes(';')) {
     throw new Error('Only a single statement is allowed (no semicolons in the middle).');
   }
-  if (!/^(select|with)\b/i.test(cleaned)) {
+  if (!isSelectStatement(cleaned)) {
     throw new Error('A saved leaderboard must be a single SELECT (or WITH ... SELECT) query.');
+  }
+  if (!isReadOnlyStatement(cleaned)) {
+    throw new Error('Saved leaderboards cannot write files or take row locks.');
   }
   return cleaned;
 }
@@ -44,7 +50,10 @@ export function validateSelect(sql) {
  */
 export async function describeSql(sql) {
   const cleaned = validateSelect(sql);
-  const [rows, fields] = await pool.query(`SELECT * FROM (${cleaned}) AS t LIMIT 0`);
+  const [, fields] = await pool.query({
+    sql: `SELECT * FROM (${cleaned}) AS t LIMIT 0`,
+    timeout: DESCRIBE_TIMEOUT_MS,
+  });
   return (fields || []).map((f) => ({
     key: f.name,
     label: humanize(f.name),
@@ -106,15 +115,24 @@ export async function deleteCustomLeaderboard(slug) {
 export function toDefinition(row) {
   let columns;
   try {
-    columns = JSON.parse(row.columns_json);
+    const parsed = JSON.parse(row.columns_json);
+    if (!Array.isArray(parsed)) throw new Error('columns_json is not an array');
+    columns = parsed.filter((c) => c && typeof c === 'object' && typeof c.key === 'string' && c.key);
   } catch (err) {
-    // Keep the leaderboard usable, but do not hide the corrupt metadata.
+    // Do not hide the corrupt metadata, but do not let one bad row break the
+    // public leaderboard either.
     console.warn(
       `[leaderboards] invalid columns_json for custom leaderboard "${row.slug}": ${err.message}`
     );
     columns = [];
   }
+
   const firstNumeric = columns.find((c) => c.numeric);
+  const defaultSort = (firstNumeric || columns[0])?.key;
+  if (!defaultSort) {
+    throw new Error(`Custom leaderboard "${row.slug}" has no usable column metadata`);
+  }
+
   return {
     id: row.slug,
     title: row.title,
@@ -123,7 +141,7 @@ export function toDefinition(row) {
     build: () => ({
       sql: row.sql_text,
       columns,
-      defaultSort: (firstNumeric || columns[0])?.key,
+      defaultSort,
       defaultDir: firstNumeric ? 'desc' : 'asc',
     }),
   };
