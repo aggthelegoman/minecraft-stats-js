@@ -1,0 +1,12 @@
+{
+  "stats": {
+    "minecraft:custom": {
+      "minecraft:play_time": 400,
+      "minecraft:happy_ghast_one_cm": 10
+    },
+    "minecraft:used": {
+      "minecraft:wind_charge": 5
+    }
+  },
+  "DataVersion": 3953
+}

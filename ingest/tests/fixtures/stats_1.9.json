@@ -1,0 +1,12 @@
+{
+  "stat.playOneMinute": 100,
+  "stat.aviateOneCm": 200,
+  "stat.sleepInBed": 1,
+  "stat.sneakTime": 300,
+  "stat.pickup.minecraft.egg": 4,
+  "stat.drop.minecraft.stone": 3,
+  "stat.drop": 2,
+  "stat.killEntity.PigZombie": 1,
+  "stat.entityKilledBy.LavaSlime": 1,
+  "stat.useItem.pixelmon.red_apricorn": 7
+}

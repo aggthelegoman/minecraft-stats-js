@@ -411,7 +411,16 @@ def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
         raise
 
     if not advancements_dir.exists():
-        raise FileNotFoundError(f"Advancements directory not found: {advancements_dir}")
+        # 1.8-1.12 servers have no world/advancements/ folder: achievements are
+        # stored in the stats JSON instead. Treat that as "nothing to do" so a
+        # legacy server can still run this helper without a traceback.
+        log(
+            f"Advancements directory not found at {advancements_dir}; "
+            "nothing to sync (legacy servers keep achievements in stats JSON)"
+        )
+        if cleanup_fn:
+            cleanup_fn()
+        return
 
     uuid_to_name = load_usercache(usercache_path)
 

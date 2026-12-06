@@ -1,0 +1,19 @@
+{
+  "stats": {
+    "minecraft:custom": {
+      "minecraft:play_one_minute": 72000,
+      "minecraft:deaths": 1,
+      "minecraft:damage_dealt": 100
+    },
+    "minecraft:mined": {
+      "minecraft:stone": 3
+    },
+    "minecraft:used": {
+      "minecraft:stone": 2
+    },
+    "minecraft:killed": {
+      "minecraft:zombie": 1
+    }
+  },
+  "DataVersion": 1519
+}

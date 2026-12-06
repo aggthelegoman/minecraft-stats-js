@@ -1,0 +1,13 @@
+{
+  "stat.playOneMinute": 500,
+  "stat.shulkerBoxOpened": 2,
+  "stat.armorCleaned": 1,
+  "stat.bannerCleaned": 1,
+  "stat.cauldronUsed": 1,
+  "stat.treasureFished": 1,
+  "stat.junkFished": 1,
+  "stat.useItem.pixelmon.red_apricorn": 7,
+  "stat.mineBlock.pixelmon.crystal_ore": 2,
+  "stat.killEntity.MushroomCow": 1,
+  "stat.entityKilledBy.WitherBoss": 1
+}

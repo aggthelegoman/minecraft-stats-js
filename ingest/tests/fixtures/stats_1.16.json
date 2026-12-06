@@ -1,0 +1,12 @@
+{
+  "stats": {
+    "minecraft:custom": {
+      "minecraft:play_one_minute": 100,
+      "minecraft:strider_one_cm": 50
+    },
+    "minecraft:killed": {
+      "minecraft:zombie_piglin": 1
+    }
+  },
+  "DataVersion": 2586
+}

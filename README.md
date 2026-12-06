@@ -1,14 +1,17 @@
 # Minecraft Stats (JS)
 
-A lightweight web front end for a Minecraft server's statistics. It reads an
-existing MariaDB database (the one produced by the
+A lightweight web front end for a Minecraft server's statistics. It reads a
+MariaDB database with the same layout as the
 [RooByteNet *Minecraft-Statistics-to-MySQL*](https://github.com/RooByteNet/Minecraft-Statistics-to-MySQL)
-ingestion) and presents leaderboards, per-player pages and datapack features in a
+ingestion and presents leaderboards, per-player pages and datapack features in a
 fast, themable, dependency-light web app.
 
 This project **only replaces the presentation layer** (the original was a Python
-Streamlit app). The ingestion tables are unchanged. The app adds a small set of
-its own tables, including `player_advancements` (a flattened copy of
+Streamlit app). The database tables are unchanged. The repository also ships
+clean-room ingestion scripts in `ingest/`: `stats_sync.py` reads both the legacy
+(1.8–1.12) and modern (1.13+) stats formats, and `advancement_sync.py` flattens
+`world/advancements/<uuid>.json`. The app adds a small set of its own tables,
+including `player_advancements` (a flattened copy of
 `world/advancements/<uuid>.json`), `custom_leaderboards`, `item_class`,
 `player_merges`, `merge_settings`, and `app_settings`.
 
@@ -74,8 +77,9 @@ its own tables, including `player_advancements` (a flattened copy of
 - A database user that can read the ingestion tables and create/alter the
   app-owned tables. If that is not possible, set `ITEM_CLASS=0` and expect the
   merge/advancement features to degrade gracefully (see below).
-- Optional: **Python 3** plus `mysql-connector-python` and `paramiko` for the
-  repository's `advancement_sync.py` / ingestion helper scripts.
+- Optional: **Python 3** plus `mysql-connector-python` for the repository's
+  `ingest/stats_sync.py` and `ingest/advancement_sync.py` ingestion scripts
+  (`paramiko` is only needed when SFTP is enabled).
 - Optional: outbound HTTPS access for Java heads (`mc-heads.net`) and
   Bedrock/Floodgate skins (`api.geysermc.org`). Set `FETCH_HEADS_ON_DEMAND=0`
   for an offline deployment.
@@ -217,8 +221,8 @@ docker run -d --name minecraft-stats \
   minecraft-stats-js
 ```
 
-The Python ingestion script in `ingest/` is intentionally not included in the
-web image. Run it on the host (or in a separate Python container) against the
+The Python ingestion scripts in `ingest/` are intentionally not included in the
+web image. Run them on the host (or in a separate Python container) against the
 same database.
 
 ### Local development with sample data
@@ -473,6 +477,77 @@ On success the server sets a signed, HttpOnly session cookie (stateless HMAC; se
   browser. The endpoint is `POST /api/admin/heads/sync` and returns counts for
   downloaded / skipped / no-skin / failed. Only one sync can run at a time.
 
+### Ingesting stats
+
+`ingest/stats_sync.py` reads `world/stats/<uuid>.json` and writes the same
+tables the app reads (`players`, `player_stats`, and the nine `player_stats_*`
+tables). It is a clean-room replacement for the upstream `sync_stats.py` and
+understands **both** on-disk formats:
+
+- **Legacy (1.8–1.12)** — flat `stat.*` / `achievement.*` keys.
+- **Modern (1.13+)** — the nested `stats` object.
+
+The format is detected per file, so a world upgraded from 1.12 to 1.13 (or a
+network running both) can be synced in one pass without splitting the database.
+
+```bash
+cp ingest/config.ini.example ingest/config.ini        # then edit
+python3 ingest/stats_sync.py ingest/config.ini         # full sync
+python3 ingest/stats_sync.py ingest/config.ini --dry-run    # parse/count only
+python3 ingest/stats_sync.py ingest/config.ini --limit 50   # first 50 files
+python3 ingest/stats_sync.py ingest/config.ini --format legacy --mc-version 1.8.9
+```
+
+Run it from the repository root so the default `config/legacy-stats-map.json`
+resolves. `--dry-run` needs neither `mysql-connector-python` nor `paramiko`.
+
+The `[sync]` section of `config.ini` controls the parser:
+
+| Key | Meaning |
+| --- | --- |
+| `format` | `auto` (default; detect each file), `legacy`, or `modern` |
+| `mc_version` | Optional hint (e.g. `1.8.9`). Used only for mismatch warnings, never to pick a parser. |
+| `legacy_map_path` | Legacy key/entity mapping (default `config/legacy-stats-map.json`). |
+| `commit_every` | Commit every N players (default `200`). |
+| `store_raw` | Keep the original JSON in `player_stats.stats_json` (default `true`). |
+
+The same settings can be overridden per run with the `MC_STATS_FORMAT`,
+`MC_VERSION`, and `MC_STATS_LEGACY_MAP` environment variables (handy for a cron
+job or container).
+
+**What legacy support can and cannot do**
+
+- 1.8.9 has no per-item `picked_up` / `dropped` counters; those sections appear
+  from 1.9 onward. The app shows empty tabs rather than failing.
+- 1.8–1.12 item ids lose their metadata variant (`minecraft:wool` covers every
+  colour). Canonicalising those ids is a later phase.
+- Legacy achievements (`achievement.*`) are counted and skipped; they are not
+  imported yet (advancement ingestion is a separate phase).
+- `stat.playOneMinute` (1.8–1.12) and `minecraft:play_one_minute` (1.13–1.16)
+  are both stored as `minecraft:play_time`, so the Play Time leaderboard works
+  across versions.
+- Stats that only exist in newer versions (for example
+  `minecraft:damage_resisted` or `minecraft:damage_blocked_by_shield`) are
+  simply absent for legacy players.
+
+Legacy servers have no `world/advancements/` folder, so
+`ingest/advancement_sync.py` logs that there is nothing to sync instead of
+failing.
+
+**Testing the parser**
+
+The parser has no database dependency, so its tests run anywhere Python 3 does:
+
+```bash
+python3 -m unittest discover -s ingest/tests -v
+```
+
+`ingest/tests/fixtures/` includes files captured from real 1.8.9 and 1.12.2
+servers (alongside synthetic 1.9–1.21 files), so the legacy path is tested
+against genuine game output. `legacy_stat_keys.json` lists every general stat
+from the 1.8/1.12 language files; a test fails if
+`config/legacy-stats-map.json` ever misses one.
+
 ### Ingesting advancements
 
 `ingest/advancement_sync.py` flattens `world/advancements/<uuid>.json` into the
@@ -488,8 +563,7 @@ python3 ingest/advancement_sync.py ingest/config.ini
 python3 ingest/advancement_sync.py ingest/config.ini --dry-run   # count only
 ```
 
-Requires `mysql-connector-python` and `paramiko` (the same deps `sync_stats.py`
-already uses).
+Requires `mysql-connector-python` (`paramiko` only when SFTP is enabled).
 
 Until it has run once, the two achievement leaderboards, the **Advancements**
 page and the **Datapack Features** page are empty (they render normally, with no

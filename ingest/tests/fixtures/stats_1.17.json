@@ -1,0 +1,15 @@
+{
+  "stats": {
+    "minecraft:custom": {
+      "minecraft:play_time": 200,
+      "minecraft:total_world_time": 300
+    },
+    "minecraft:picked_up": {
+      "minecraft:oak_log": 4
+    },
+    "minecraft:dropped": {
+      "minecraft:dirt": 1
+    }
+  },
+  "DataVersion": 2730
+}

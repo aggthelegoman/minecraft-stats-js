@@ -1,8 +1,10 @@
-# Config for advancement_sync.py — mirrors the layout of sync_stats.py's config.ini.
-# Copy to config.ini and fill in.
+# Config for ingest/stats_sync.py and ingest/advancement_sync.py.
+# Copy to config.ini and fill in. The layout mirrors the upstream
+# sync_stats.py config, with an extra [sync] section for the stats parser.
 
 [paths]
-# The world folder itself (the one that contains `stats/` and `advancements/`).
+# The world folder itself (the one that contains `stats/` and, on 1.13+,
+# `advancements/`).
 world_path = /path/to/server/world
 # Optional scratch directory for SFTP downloads.
 temp_dir =
@@ -13,10 +15,25 @@ port = 3306
 user = minecraft_user
 password = change_me
 database = minecraft_stats
+
+# Raw per-player stats JSON (player_stats) and the nine flattened tables.
+table = player_stats
+used_table = player_stats_used
+mined_table = player_stats_mined
+broken_table = player_stats_broken
+custom_table = player_stats_custom
+killed_table = player_stats_killed
+crafted_table = player_stats_crafted
+dropped_table = player_stats_dropped
+killed_by_table = player_stats_killed_by
+picked_up_table = player_stats_picked_up
+
+# Advancements table used by advancement_sync.py.
 advancements_table = player_advancements
 
 [sftp]
-# Set enabled = true to pull world/advancements + usercache.json over SFTP.
+# Set enabled = true to pull world/stats, world/advancements and
+# usercache.json over SFTP.
 enabled = false
 host =
 port = 22
@@ -24,9 +41,30 @@ user =
 password =
 # Either give the absolute remote world path...
 remote_world_path =
-# ...or a root + world name (root/usercache.json and root/<world_name>/advancements).
+# ...or a root + world name (root/usercache.json and root/<world_name>/stats).
 remote_root_path =
 world_name =
+
+[sync]
+# auto   = detect the format of each stats file (recommended; works for mixed
+#          1.8-1.12 and 1.13+ files in the same world)
+# legacy = force the flat 1.8-1.12 parser
+# modern = force the nested 1.13+ parser
+format = auto
+
+# Optional hint only. It is used for warnings, not for choosing the parser.
+# Examples: 1.8.9, 1.12.2, 1.17, 1.21.4
+mc_version =
+
+# Mapping from legacy stat/entity names to modern namespaced keys.
+legacy_map_path = config/legacy-stats-map.json
+
+# Commit every N players. Lower values lose less progress on a crash but are
+# slower; 200 is a good default for large servers.
+commit_every = 200
+
+# Keep the original JSON in player_stats.stats_json.
+store_raw = true
 
 [classification]
 # Rules for deciding achievement vs recipe vs datapack feature.
