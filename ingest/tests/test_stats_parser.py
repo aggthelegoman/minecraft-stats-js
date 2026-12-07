@@ -25,6 +25,7 @@ sys.path.insert(0, str(INGEST_DIR))
 
 import stats_parser  # noqa: E402
 import stats_sync  # noqa: E402
+import advancement_sync  # noqa: E402
 
 
 def parse_fixture(name: str, **kwargs):
@@ -432,6 +433,61 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["format"], "modern")
         self.assertEqual(cfg["mc_version"], "1.17")
 
+    def test_environment_only_configuration(self):
+        """The bundled container has no config.ini; every value comes from env."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            env = {
+                "WORLD_PATH": str(root / "server" / "world"),
+                "DB_HOST": "db",
+                "DB_PORT": "3307",
+                "DB_USER": "user",
+                "DB_PASSWORD": "secret",
+                "DB_NAME": "stats",
+                "MC_STATS_FORMAT": "legacy",
+                "MC_STATS_COMMIT_EVERY": "50",
+                "SFTP_ENABLED": "true",
+                "SFTP_HOST": "mc.example.com",
+                "SFTP_REMOTE_WORLD_PATH": "/srv/world",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                cfg = stats_sync.load_config(root / "does-not-exist.ini")
+
+        self.assertEqual(cfg["stats_dir"], root / "server" / "world" / "stats")
+        self.assertEqual(cfg["usercache_path"], root / "server" / "usercache.json")
+        self.assertEqual(cfg["format"], "legacy")
+        self.assertEqual(cfg["commit_every"], 50)
+        self.assertEqual(cfg["mysql"]["host"], "db")
+        self.assertEqual(cfg["mysql"]["port"], 3307)
+        self.assertEqual(cfg["mysql"]["user"], "user")
+        self.assertEqual(cfg["mysql"]["password"], "secret")
+        self.assertEqual(cfg["mysql"]["database"], "stats")
+        self.assertTrue(cfg["sftp"]["enabled"])
+        self.assertEqual(cfg["sftp"]["host"], "mc.example.com")
+        self.assertEqual(cfg["sftp"]["remote_world_path"], "/srv/world")
+
+    def test_usercache_override(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "WORLD_PATH": str(root / "world"),
+                    "USER_CACHE_PATH": str(root / "custom-usercache.json"),
+                },
+                clear=False,
+            ):
+                cfg = stats_sync.load_config(root / "missing.ini")
+
+        self.assertEqual(cfg["usercache_path"], root / "custom-usercache.json")
+
+    def test_missing_world_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            with mock.patch.dict(os.environ, {"WORLD_PATH": ""}, clear=False):
+                with self.assertRaises(ValueError):
+                    stats_sync.load_config(root / "missing.ini")
+
     def test_invalid_format_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             config = self._write_config(pathlib.Path(temp), fmt="nope")
@@ -454,6 +510,34 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(tables["killed_by"], "kb")
         self.assertEqual(set(tables), set(stats_parser.CATEGORIES))
+
+
+class AdvancementConfigTests(unittest.TestCase):
+    def test_environment_only_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            env = {
+                "WORLD_PATH": str(root / "server" / "world"),
+                "DB_HOST": "db",
+                "DB_PORT": "3307",
+                "DB_USER": "user",
+                "DB_PASSWORD": "secret",
+                "DB_NAME": "stats",
+                "MC_STATS_CLASSIFICATION": str(root / "classification.json"),
+                "MC_STATS_STORE_RECIPES": "true",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                cfg = advancement_sync.load_config(root / "does-not-exist.ini")
+
+        self.assertEqual(cfg["advancements_dir"], root / "server" / "world" / "advancements")
+        self.assertEqual(cfg["usercache_path"], root / "server" / "usercache.json")
+        self.assertEqual(cfg["classification_path"], root / "classification.json")
+        self.assertTrue(cfg["store_recipes"])
+        self.assertEqual(cfg["mysql"]["host"], "db")
+        self.assertEqual(cfg["mysql"]["port"], 3307)
+        self.assertEqual(cfg["mysql"]["user"], "user")
+        self.assertEqual(cfg["mysql"]["password"], "secret")
+        self.assertEqual(cfg["mysql"]["database"], "stats")
 
 
 class DryRunTests(unittest.TestCase):

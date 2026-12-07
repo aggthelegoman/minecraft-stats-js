@@ -19,8 +19,12 @@ services:
       - SESSION_SECRET=${SESSION_SECRET}
       - SITE_TITLE=${SITE_TITLE}
       - FETCH_HEADS_ON_DEMAND=1
+      - WORLD_PATH=/server/world
     volumes:
       - ${APP_DATA_DIR}/data/skins:/app/player_skins
+      # Optional: mount the server root read-only so the bundled sync can read
+      # world/stats and world/advancements. Adjust the host path for your system.
+      # - /path/to/minecraft/server:/server:ro
     x-runtipi:
       internal_port: 3000
       is_main: true

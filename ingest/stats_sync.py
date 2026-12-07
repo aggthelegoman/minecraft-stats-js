@@ -16,12 +16,19 @@ pass. ``[sync] format`` and ``--format`` are available as an override, and
 Usage:
     python3 ingest/stats_sync.py ingest/config.ini
     python3 ingest/stats_sync.py ingest/config.ini --dry-run
-    python3 ingest/stats_sync.py ingest/config.ini --format legacy --mc-version 1.8.9
+    python3 ingest/stats_sync.py --format legacy --mc-version 1.8.9
 
-Environment overrides:
+The config file is optional. When it is missing, settings come from the
+environment (this is how the bundled container runs the sync):
+
+    WORLD_PATH=/srv/minecraft/server/world
+    USER_CACHE_PATH=/srv/minecraft/server/usercache.json   # default: sibling of world
+    DB_HOST=db DB_PORT=3306 DB_USER=... DB_PASSWORD=... DB_NAME=...
     MC_STATS_FORMAT=auto|modern|legacy
     MC_VERSION=1.8.9
     MC_STATS_LEGACY_MAP=/path/to/legacy-stats-map.json
+    SFTP_ENABLED=true SFTP_HOST=... SFTP_USER=... SFTP_PASSWORD=...
+    SFTP_REMOTE_WORLD_PATH=/srv/minecraft/server/world
 
 Requires ``mysql-connector-python`` for a real sync and ``paramiko`` only when
 SFTP is enabled. ``--dry-run`` works without either dependency.
@@ -87,36 +94,79 @@ def _resolve_legacy_map(value: str, config_path: pathlib.Path) -> pathlib.Path:
     return candidate
 
 
+def _section(parser: configparser.ConfigParser, name: str) -> Dict[str, str]:
+    return parser[name] if parser.has_section(name) else {}
+
+
+def _env_or_section(env_name: str, section: Dict[str, str], key: str, default: str = "") -> str:
+    value = os.environ.get(env_name)
+    if value is None or value.strip() == "":
+        value = section.get(key, default)
+    return str(value or "").strip()
+
+
+def _env_raw(env_name: str, section: Dict[str, str], key: str, default: str = "") -> str:
+    if env_name in os.environ:
+        return os.environ[env_name]
+    return str(section.get(key, default) or "")
+
+
+def _env_int(env_name: str, section: Dict[str, str], key: str, default: int) -> int:
+    value = _env_or_section(env_name, section, key, str(default))
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} / {key} must be an integer, got {value!r}") from exc
+
+
+def _env_bool(env_name: str, section: Dict[str, str], key: str, default: bool) -> bool:
+    value = _env_or_section(env_name, section, key)
+    if not value:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
 def load_config(path: pathlib.Path) -> Dict[str, Any]:
     parser = configparser.ConfigParser()
-    if not parser.read(path):
-        raise FileNotFoundError(f"Config file not found: {path}")
+    if path.exists():
+        parser.read(path)
+    # The file is optional: in a container every setting can come from the
+    # environment. A missing file only matters if a required value is absent.
 
-    try:
-        world_path = pathlib.Path(parser["paths"]["world_path"]).expanduser()
-        mysql_section = parser["mysql"]
-    except KeyError as exc:
-        raise KeyError(f"Missing config key: {exc}") from exc
+    paths = _section(parser, "paths")
+    mysql_section = _section(parser, "mysql")
+    sync_section = _section(parser, "sync")
+    sftp_section = _section(parser, "sftp")
 
-    temp_dir = parser["paths"].get("temp_dir", "").strip()
-    temp_dir_path = pathlib.Path(temp_dir).expanduser() if temp_dir else None
+    world_value = _env_or_section("WORLD_PATH", paths, "world_path")
+    if not world_value:
+        raise ValueError(
+            "Missing world path: set [paths] world_path in the config file "
+            "or the WORLD_PATH environment variable"
+        )
+    world_path = pathlib.Path(world_value).expanduser()
 
-    sync_section = parser["sync"] if parser.has_section("sync") else {}
-    fmt = os.environ.get("MC_STATS_FORMAT", sync_section.get("format", "auto")).strip().lower()
+    temp_dir_value = _env_or_section("SYNC_TEMP_DIR", paths, "temp_dir")
+    temp_dir_path = pathlib.Path(temp_dir_value).expanduser() if temp_dir_value else None
+
+    usercache_value = _env_or_section("USER_CACHE_PATH", paths, "usercache_path")
+    usercache_path = (
+        pathlib.Path(usercache_value).expanduser()
+        if usercache_value
+        else world_path.parent / "usercache.json"
+    )
+
+    fmt = _env_or_section("MC_STATS_FORMAT", sync_section, "format", "auto").lower()
     if fmt not in FORMAT_CHOICES:
         raise ValueError(f"Invalid stats format '{fmt}'; expected one of {', '.join(FORMAT_CHOICES)}")
 
-    mc_version = os.environ.get("MC_VERSION", sync_section.get("mc_version", "")).strip() or None
+    mc_version = _env_or_section("MC_VERSION", sync_section, "mc_version") or None
 
-    legacy_map_value = os.environ.get(
-        "MC_STATS_LEGACY_MAP",
-        sync_section.get("legacy_map_path", ""),
-    ).strip()
+    legacy_map_value = _env_or_section("MC_STATS_LEGACY_MAP", sync_section, "legacy_map_path")
 
-    try:
-        commit_every = int(sync_section.get("commit_every", DEFAULT_COMMIT_EVERY))
-    except (TypeError, ValueError):
-        commit_every = DEFAULT_COMMIT_EVERY
+    commit_every = _env_int(
+        "MC_STATS_COMMIT_EVERY", sync_section, "commit_every", DEFAULT_COMMIT_EVERY
+    )
 
     raw_table = mysql_section.get("table", mysql_section.get("stats_table", "player_stats"))
 
@@ -124,19 +174,19 @@ def load_config(path: pathlib.Path) -> Dict[str, Any]:
         "config_path": path,
         "world_path": world_path,
         "stats_dir": world_path / "stats",
-        "usercache_path": world_path.parent / "usercache.json",
+        "usercache_path": usercache_path,
         "temp_dir": temp_dir_path,
         "format": fmt,
         "mc_version": mc_version,
         "legacy_map_path": _resolve_legacy_map(legacy_map_value, path),
         "commit_every": max(1, commit_every),
-        "store_raw": parser.getboolean("sync", "store_raw", fallback=True),
+        "store_raw": _env_bool("MC_STATS_STORE_RAW", sync_section, "store_raw", True),
         "mysql": {
-            "host": mysql_section.get("host", "localhost"),
-            "port": mysql_section.getint("port", 3306),
-            "user": mysql_section.get("user"),
-            "password": mysql_section.get("password"),
-            "database": mysql_section.get("database"),
+            "host": _env_or_section("DB_HOST", mysql_section, "host", "localhost") or "localhost",
+            "port": _env_int("DB_PORT", mysql_section, "port", 3306),
+            "user": _env_or_section("DB_USER", mysql_section, "user") or None,
+            "password": _env_raw("DB_PASSWORD", mysql_section, "password") or None,
+            "database": _env_or_section("DB_NAME", mysql_section, "database") or None,
             "table": raw_table,
             "used_table": mysql_section.get("used_table", "player_stats_used"),
             "mined_table": mysql_section.get("mined_table", "player_stats_mined"),
@@ -149,14 +199,18 @@ def load_config(path: pathlib.Path) -> Dict[str, Any]:
             "picked_up_table": mysql_section.get("picked_up_table", "player_stats_picked_up"),
         },
         "sftp": {
-            "enabled": parser.getboolean("sftp", "enabled", fallback=False),
-            "host": parser.get("sftp", "host", fallback=""),
-            "port": parser.getint("sftp", "port", fallback=22),
-            "user": parser.get("sftp", "user", fallback=""),
-            "password": parser.get("sftp", "password", fallback=""),
-            "remote_root_path": parser.get("sftp", "remote_root_path", fallback=""),
-            "world_name": parser.get("sftp", "world_name", fallback=""),
-            "remote_world_path": parser.get("sftp", "remote_world_path", fallback=""),
+            "enabled": _env_bool("SFTP_ENABLED", sftp_section, "enabled", False),
+            "host": _env_or_section("SFTP_HOST", sftp_section, "host"),
+            "port": _env_int("SFTP_PORT", sftp_section, "port", 22),
+            "user": _env_or_section("SFTP_USER", sftp_section, "user"),
+            "password": _env_raw("SFTP_PASSWORD", sftp_section, "password"),
+            "remote_root_path": _env_or_section(
+                "SFTP_REMOTE_ROOT_PATH", sftp_section, "remote_root_path"
+            ),
+            "world_name": _env_or_section("SFTP_WORLD_NAME", sftp_section, "world_name"),
+            "remote_world_path": _env_or_section(
+                "SFTP_REMOTE_WORLD_PATH", sftp_section, "remote_world_path"
+            ),
         },
     }
 

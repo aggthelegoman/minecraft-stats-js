@@ -1,12 +1,19 @@
 # Config for ingest/stats_sync.py and ingest/advancement_sync.py.
 # Copy to config.ini and fill in. The layout mirrors the upstream
 # sync_stats.py config, with an extra [sync] section for the stats parser.
+#
+# The file is optional: every value can also be supplied through environment
+# variables, which is how the bundled Docker container is configured. See the
+# README ("Ingesting stats") or the script docstrings for the variable names.
 
 [paths]
 # The world folder itself (the one that contains `stats/` and, on 1.13+,
-# `advancements/`).
+# `advancements/`). Env: WORLD_PATH
 world_path = /path/to/server/world
-# Optional scratch directory for SFTP downloads.
+# Optional path to usercache.json. Defaults to the folder above the world.
+# Env: USER_CACHE_PATH
+usercache_path =
+# Optional scratch directory for SFTP downloads. Env: SYNC_TEMP_DIR
 temp_dir =
 
 [mysql]

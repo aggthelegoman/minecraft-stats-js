@@ -35,6 +35,10 @@ services:
       NODE_ENV: production
       # Keep the container port stable; the host port comes from PORT in .env.
       PORT: 3000
+      # Used only by the bundled ingestion scripts when they are run inside this
+      # container. Mount the world (or its server root) and override this value
+      # if you use a different mount point.
+      WORLD_PATH: ${WORLD_PATH:-/server/world}
       # Compose uses the bundled `db` service unless DB_HOST is set in .env.
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-3306}
@@ -52,6 +56,11 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - player_skins:/app/player_skins
+      # Optional: mount the Minecraft server root read-only so the bundled sync
+      # can read <server>/world/stats and <server>/usercache.json. Uncomment and
+      # change the host path, then run it with:
+      #   docker compose run --rm app python3 ingest/stats_sync.py
+      # - /srv/minecraft/server:/server:ro
     healthcheck:
       test:
         - CMD

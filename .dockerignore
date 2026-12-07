@@ -17,10 +17,11 @@ sample-data
 player_skins
 *.log
 
-# Python ingestion tooling is not used by the web container
-ingest
-__pycache__
-*.pyc
+# The ingestion scripts are bundled, but their tests and bytecode are not
+# needed at runtime.
+ingest/tests
+**/__pycache__
+**/*.pyc
 
 # Documentation is not needed at runtime
 docs

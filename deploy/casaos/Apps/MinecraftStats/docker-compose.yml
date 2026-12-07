@@ -24,10 +24,19 @@ services:
       SESSION_SECRET: change-this-session-secret-to-a-long-random-string
       SITE_TITLE: Minecraft Server Stats
       FETCH_HEADS_ON_DEMAND: "1"
+      # Used by the bundled stats/advancement sync scripts.
+      WORLD_PATH: /server/world
     volumes:
       - type: bind
         source: /DATA/AppData/$AppID/skins
         target: /app/player_skins
+      # Optional: mount the Minecraft server root read-only, then run the sync
+      # from the CasaOS terminal with:
+      #   docker exec -it minecraft-stats python3 ingest/stats_sync.py
+      # - type: bind
+      #   source: /DATA/Server/minecraft
+      #   target: /server
+      #   read_only: true
     networks:
       - minecraft-stats-net
     x-casaos:

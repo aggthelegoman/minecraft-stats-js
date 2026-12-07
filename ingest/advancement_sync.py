@@ -16,8 +16,12 @@ Only `achievement` and `tutorial` rows are stored; recipes are auto-unlocked and
 never displayed, so they are skipped (configurable via `store_recipes`).
 
 Usage:
-    python advancement_sync.py [config.ini]
-    python advancement_sync.py --config config.ini --dry-run
+    python3 ingest/advancement_sync.py ingest/config.ini
+    python3 ingest/advancement_sync.py --dry-run
+
+The config file is optional. When it is missing, the same environment variables
+as `stats_sync.py` are used (`WORLD_PATH`, `USER_CACHE_PATH`, `DB_*`,
+`SYNC_TEMP_DIR`, `SFTP_*`).
 """
 
 from __future__ import annotations
@@ -26,62 +30,140 @@ import argparse
 import configparser
 import datetime as dt
 import json
+import os
 import pathlib
 import re
 import shutil
 import tempfile
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
-import mysql.connector
-import paramiko
-from mysql.connector.connection import MySQLConnection
+if TYPE_CHECKING:  # pragma: no cover - imported for type checkers only
+    from mysql.connector.connection import MySQLConnection
 
 
 # ---------------------------------------------------------------------------
 # config
 # ---------------------------------------------------------------------------
 
+DEFAULT_CLASSIFICATION = (
+    pathlib.Path(__file__).resolve().parent.parent / "config" / "advancement-classification.json"
+)
+
+
+def _section(parser: configparser.ConfigParser, name: str) -> dict:
+    return parser[name] if parser.has_section(name) else {}
+
+
+def _env_or_section(env_name: str, section: dict, key: str, default: str = "") -> str:
+    value = os.environ.get(env_name)
+    if value is None or value.strip() == "":
+        value = section.get(key, default)
+    return str(value or "").strip()
+
+
+def _env_raw(env_name: str, section: dict, key: str, default: str = "") -> str:
+    if env_name in os.environ:
+        return os.environ[env_name]
+    return str(section.get(key, default) or "")
+
+
+def _env_int(env_name: str, section: dict, key: str, default: int) -> int:
+    value = _env_or_section(env_name, section, key, str(default))
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} / {key} must be an integer, got {value!r}") from exc
+
+
+def _env_bool(env_name: str, section: dict, key: str, default: bool) -> bool:
+    value = _env_or_section(env_name, section, key)
+    if not value:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_classification(value: str, config_path: pathlib.Path) -> pathlib.Path:
+    if not value:
+        return DEFAULT_CLASSIFICATION
+
+    candidate = pathlib.Path(value).expanduser()
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+
+    for base in (config_path.parent, config_path.parent.parent, pathlib.Path.cwd()):
+        alternative = base / candidate
+        if alternative.exists():
+            return alternative
+    return candidate
+
+
 def load_config(path: pathlib.Path) -> dict:
     parser = configparser.ConfigParser()
-    if not parser.read(path):
-        raise FileNotFoundError(f"Config file not found: {path}")
+    if path.exists():
+        parser.read(path)
+    # The file is optional: in a container every setting can come from the
+    # environment. A missing file only matters if a required value is absent.
 
-    try:
-        world_path = pathlib.Path(parser["paths"]["world_path"]).expanduser()
-        temp_dir = parser["paths"].get("temp_dir", "").strip()
-        temp_dir_path = pathlib.Path(temp_dir).expanduser() if temp_dir else None
-        mysql_section = parser["mysql"]
-    except KeyError as exc:
-        raise KeyError(f"Missing config key: {exc}") from exc
+    paths = _section(parser, "paths")
+    mysql_section = _section(parser, "mysql")
+    classification_section = _section(parser, "classification")
+    sftp_section = _section(parser, "sftp")
 
-    classification_path = parser.get(
-        "classification", "config_path", fallback="config/advancement-classification.json"
+    world_value = _env_or_section("WORLD_PATH", paths, "world_path")
+    if not world_value:
+        raise ValueError(
+            "Missing world path: set [paths] world_path in the config file "
+            "or the WORLD_PATH environment variable"
+        )
+    world_path = pathlib.Path(world_value).expanduser()
+
+    temp_dir_value = _env_or_section("SYNC_TEMP_DIR", paths, "temp_dir")
+    temp_dir_path = pathlib.Path(temp_dir_value).expanduser() if temp_dir_value else None
+
+    usercache_value = _env_or_section("USER_CACHE_PATH", paths, "usercache_path")
+    usercache_path = (
+        pathlib.Path(usercache_value).expanduser()
+        if usercache_value
+        else world_path.parent / "usercache.json"
+    )
+
+    classification_value = _env_or_section(
+        "MC_STATS_CLASSIFICATION",
+        classification_section,
+        "config_path",
+        "config/advancement-classification.json",
     )
 
     return {
         "world_path": world_path,
         "advancements_dir": world_path / "advancements",
-        "usercache_path": world_path.parent / "usercache.json",
+        "usercache_path": usercache_path,
         "temp_dir": temp_dir_path,
-        "classification_path": pathlib.Path(classification_path).expanduser(),
-        "store_recipes": parser.getboolean("classification", "store_recipes", fallback=False),
+        "classification_path": _resolve_classification(classification_value, path),
+        "store_recipes": _env_bool(
+            "MC_STATS_STORE_RECIPES", classification_section, "store_recipes", False
+        ),
         "mysql": {
-            "host": mysql_section.get("host", "localhost"),
-            "port": mysql_section.getint("port", 3306),
-            "user": mysql_section.get("user"),
-            "password": mysql_section.get("password"),
-            "database": mysql_section.get("database"),
+            "host": _env_or_section("DB_HOST", mysql_section, "host", "localhost") or "localhost",
+            "port": _env_int("DB_PORT", mysql_section, "port", 3306),
+            "user": _env_or_section("DB_USER", mysql_section, "user") or None,
+            "password": _env_raw("DB_PASSWORD", mysql_section, "password") or None,
+            "database": _env_or_section("DB_NAME", mysql_section, "database") or None,
             "advancements_table": mysql_section.get("advancements_table", "player_advancements"),
         },
         "sftp": {
-            "enabled": parser.getboolean("sftp", "enabled", fallback=False),
-            "host": parser.get("sftp", "host", fallback=""),
-            "port": parser.getint("sftp", "port", fallback=22),
-            "user": parser.get("sftp", "user", fallback=""),
-            "password": parser.get("sftp", "password", fallback=""),
-            "remote_root_path": parser.get("sftp", "remote_root_path", fallback=""),
-            "world_name": parser.get("sftp", "world_name", fallback=""),
-            "remote_world_path": parser.get("sftp", "remote_world_path", fallback=""),
+            "enabled": _env_bool("SFTP_ENABLED", sftp_section, "enabled", False),
+            "host": _env_or_section("SFTP_HOST", sftp_section, "host"),
+            "port": _env_int("SFTP_PORT", sftp_section, "port", 22),
+            "user": _env_or_section("SFTP_USER", sftp_section, "user"),
+            "password": _env_raw("SFTP_PASSWORD", sftp_section, "password"),
+            "remote_root_path": _env_or_section(
+                "SFTP_REMOTE_ROOT_PATH", sftp_section, "remote_root_path"
+            ),
+            "world_name": _env_or_section("SFTP_WORLD_NAME", sftp_section, "world_name"),
+            "remote_world_path": _env_or_section(
+                "SFTP_REMOTE_WORLD_PATH", sftp_section, "remote_world_path"
+            ),
         },
     }
 
@@ -345,6 +427,14 @@ def maybe_fetch_world_via_sftp(
     local_world.mkdir(parents=True, exist_ok=True)
 
     log(f"SFTP fetch enabled; connecting to {host}:{port}")
+    try:
+        import paramiko
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise RuntimeError(
+            "paramiko is required when [sftp] enabled = true. "
+            "Install it with: pip install paramiko"
+        ) from exc
+
     transport = paramiko.Transport((host, port))
     try:
         transport.connect(username=user, password=password)
@@ -425,6 +515,14 @@ def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
     uuid_to_name = load_usercache(usercache_path)
 
     log("Connecting to MySQL")
+    try:
+        import mysql.connector
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise RuntimeError(
+            "mysql-connector-python is required for a real sync. "
+            "Install it with: pip install mysql-connector-python"
+        ) from exc
+
     conn = mysql.connector.connect(
         host=mysql_cfg["host"],
         port=mysql_cfg["port"],
@@ -473,7 +571,9 @@ def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync Minecraft advancements into MySQL.")
-    parser.add_argument("config", nargs="?", default="config.ini", help="Path to config.ini")
+    parser.add_argument(
+        "config", nargs="?", default="ingest/config.ini", help="Path to config.ini"
+    )
     parser.add_argument("--config", dest="config_opt", help="Path to config.ini (alternative)")
     parser.add_argument("--dry-run", action="store_true", help="Parse and classify without writing")
     args = parser.parse_args()

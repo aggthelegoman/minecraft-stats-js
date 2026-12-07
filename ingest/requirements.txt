@@ -1,0 +1,4 @@
+# Python dependencies for the bundled ingestion scripts.
+# These are installed into /opt/ingest inside the web image.
+mysql-connector-python==9.4.0
+paramiko==4.0.0

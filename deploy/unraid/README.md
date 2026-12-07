@@ -38,8 +38,20 @@ The app creates its tables automatically on first start. This requires the
 database user to have `CREATE` on the `minecraft_stats` database, which the
 grant above provides.
 
-Open the WebUI, then populate the database with the Python ingestion scripts
-from the project README. A fresh database shows an empty site, not an error.
+Open the WebUI, then populate the database. The image bundles the ingestion
+scripts. Add a path mapping for your Minecraft server folder (for example
+`/mnt/user/minecraft/server` to `/server`) in the Unraid template, then run the
+sync from the container console:
+
+```bash
+docker exec -it Minecraft-Stats \
+  env WORLD_PATH=/server/world \
+  python3 ingest/stats_sync.py --dry-run
+```
+
+Drop `--dry-run` to write the stats. `usercache.json` is read from `/server`,
+the parent of the world folder. Advancements use the same command with
+`ingest/advancement_sync.py`. A fresh database shows an empty site, not an error.
 
 ## Updating
 

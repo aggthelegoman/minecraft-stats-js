@@ -82,9 +82,10 @@ including `player_advancements` (a flattened copy of
   The app applies `db/schema.sql` at startup. If the user cannot create tables,
   create the schema first; set `ITEM_CLASS=0` to avoid the `item_class` cache and
   expect the merge/advancement features to degrade gracefully (see below).
-- Optional: **Python 3** plus `mysql-connector-python` for the repository's
-  `ingest/stats_sync.py` and `ingest/advancement_sync.py` ingestion scripts
-  (`paramiko` is only needed when SFTP is enabled).
+- Optional: **Python 3** for running `ingest/stats_sync.py` and
+  `ingest/advancement_sync.py` on the host. Install the dependencies with
+  `python3 -m pip install -r ingest/requirements.txt`. The Docker image already
+  bundles Python and both scripts, so host Python is not needed for Compose.
 - Optional: outbound HTTPS access for Java heads (`mc-heads.net`) and
   Bedrock/Floodgate skins (`api.geysermc.org`). Set `FETCH_HEADS_ON_DEMAND=0`
   for an offline deployment.
@@ -151,29 +152,43 @@ show `healthy`.
 
 ### 4. Load your stats
 
-The database starts empty. Sync your world into it from the repository root:
+The database starts empty. The web image bundles the ingestion scripts, so the
+easiest path is to mount your server folder read-only and run the sync in a
+one-off container. Use the folder that contains `world/` (and `usercache.json`),
+not `world/stats`:
+
+```bash
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/stats_sync.py --dry-run   # checks the files are found
+```
+
+Drop `--dry-run` to write the stats:
+
+```bash
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/stats_sync.py
+```
+
+Replace `/srv/minecraft/server` with your server root. The container reads the
+database from the bundled `db` service automatically. Refresh the site after a
+sync; re-running is idempotent.
+
+If you prefer to run the sync from the host, copy the example config and edit
+`[paths] world_path` plus the `[mysql]` values from `.env`, then install the
+dependencies and run it:
 
 ```bash
 cp ingest/config.ini.example ingest/config.ini
-```
-
-Edit `ingest/config.ini`:
-
-- `[paths] world_path` — the world folder that contains `stats/`
-- `[mysql] host = 127.0.0.1`
-- `[mysql] port = 3306` (or your `DB_HOST_PORT`)
-- `[mysql] user`, `password`, `database` — the same values as `.env`
-
-Then run (install the one Python dependency first if needed):
-
-```bash
-python3 -m pip install mysql-connector-python
+python3 -m pip install -r ingest/requirements.txt
 python3 ingest/stats_sync.py ingest/config.ini
 ```
 
-Refresh the site. Re-run the sync whenever you want updated numbers; it is
-idempotent. See [Ingesting stats](#ingesting-stats) for legacy versions,
-SFTP, and dry runs.
+See [Ingesting stats](#ingesting-stats) for legacy versions, SFTP, environment
+variables, and dry runs.
 
 ### 5. Everyday commands
 
@@ -361,9 +376,28 @@ docker run -d --name minecraft-stats \
   minecraft-stats-js
 ```
 
-The Python ingestion scripts in `ingest/` are intentionally not included in the
-web image. Run them on the host (or in a separate Python container) against the
-database published on `DB_HOST_PORT`.
+The Python ingestion scripts and their dependencies are included in the image,
+so the same container can sync stats and advancements. Run a one-off container
+on the database network and mount the server folder read-only:
+
+```bash
+docker run --rm \
+  --network minecraft-stats-js_default \
+  -v /srv/minecraft/server:/server:ro \
+  -e DB_HOST=db \
+  -e DB_PORT=3306 \
+  -e DB_USER=minecraft_user \
+  -e DB_PASSWORD='...' \
+  -e DB_NAME=minecraft_stats \
+  -e WORLD_PATH=/server/world \
+  minecraft-stats-js \
+  python3 ingest/stats_sync.py
+```
+
+Use `DB_HOST=host.docker.internal` (with
+`--add-host=host.docker.internal:host-gateway`) when the database is on the
+host instead. The network name comes from `docker network ls`; Compose names it
+after the project directory (`minecraft-stats-js_default` here).
 
 ### Prebuilt images and app stores
 
@@ -702,8 +736,36 @@ understands **both** on-disk formats:
 The format is detected per file, so a world upgraded from 1.12 to 1.13 (or a
 network running both) can be synced in one pass without splitting the database.
 
+The scripts are bundled in the Docker image, and they also run directly with
+Python on a host checkout.
+
+**In the container**
+
+Mount the server root (the folder that contains `world/` and `usercache.json`)
+read-only and point `WORLD_PATH` at the world folder inside the container:
+
+```bash
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/stats_sync.py --dry-run
+
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/stats_sync.py
+```
+
+The database settings come from `.env`. Parser flags work the same way, for
+example `--limit 50` or `--format legacy --mc-version 1.8.9`. If you mount only
+the world folder itself, also set `USER_CACHE_PATH`; otherwise player names are
+not populated.
+
+**From the host**
+
 ```bash
 cp ingest/config.ini.example ingest/config.ini        # then edit
+python3 -m pip install -r ingest/requirements.txt
 python3 ingest/stats_sync.py ingest/config.ini         # full sync
 python3 ingest/stats_sync.py ingest/config.ini --dry-run    # parse/count only
 python3 ingest/stats_sync.py ingest/config.ini --limit 50   # first 50 files
@@ -711,7 +773,24 @@ python3 ingest/stats_sync.py ingest/config.ini --format legacy --mc-version 1.8.
 ```
 
 Run it from the repository root so the default `config/legacy-stats-map.json`
-resolves. `--dry-run` needs neither `mysql-connector-python` nor `paramiko`.
+resolves. On the host, `--dry-run` needs neither `mysql-connector-python` nor
+`paramiko`; the container image always has them.
+
+**Configuration**
+
+The config file is optional. The scripts read `ingest/config.ini` when it
+exists, otherwise (or for any value that is set) they use environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `WORLD_PATH` | World folder (the one containing `stats/`) |
+| `USER_CACHE_PATH` | `usercache.json`; defaults to the folder above the world |
+| `SYNC_TEMP_DIR` | Scratch directory for SFTP downloads |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Database connection |
+| `MC_STATS_FORMAT`, `MC_VERSION`, `MC_STATS_LEGACY_MAP` | Parser settings |
+| `MC_STATS_COMMIT_EVERY`, `MC_STATS_STORE_RAW` | Batch size and raw-JSON storage |
+| `SFTP_ENABLED`, `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_PASSWORD` | SFTP source |
+| `SFTP_REMOTE_WORLD_PATH`, `SFTP_REMOTE_ROOT_PATH`, `SFTP_WORLD_NAME` | SFTP world location |
 
 The `[sync]` section of `config.ini` controls the parser:
 
@@ -723,9 +802,8 @@ The `[sync]` section of `config.ini` controls the parser:
 | `commit_every` | Commit every N players (default `200`). |
 | `store_raw` | Keep the original JSON in `player_stats.stats_json` (default `true`). |
 
-The same settings can be overridden per run with the `MC_STATS_FORMAT`,
-`MC_VERSION`, and `MC_STATS_LEGACY_MAP` environment variables (handy for a cron
-job or container).
+Environment variables take precedence over values in the file, which makes the
+same settings usable from a cron job or the bundled container.
 
 **What legacy support can and cannot do**
 
@@ -763,19 +841,35 @@ from the 1.8/1.12 language files; a test fails if
 ### Ingesting advancements
 
 `ingest/advancement_sync.py` flattens `world/advancements/<uuid>.json` into the
-`player_advancements` table. It mirrors the upstream `sync_stats.py`: driven by a
-`config.ini` (copy `ingest/config.ini.example`), reads a local world folder or
-pulls it over SFTP, uses `usercache.json` for names, and creates its table if
-missing. Classification uses the same `config/advancement-classification.json`
-the web app uses, so the two always agree.
+`player_advancements` table. It mirrors the upstream `sync_stats.py`: it reads a
+local world folder or pulls it over SFTP, uses `usercache.json` for names, and
+creates its table if missing. Classification uses the same
+`config/advancement-classification.json` the web app uses, so the two always
+agree. The script is bundled in the Docker image and accepts the same
+`WORLD_PATH`, `USER_CACHE_PATH`, `DB_*` and SFTP environment variables as the
+stats sync.
 
 ```bash
+# In Docker Compose (server root mounted read-only)
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/advancement_sync.py --dry-run
+
+docker compose run --rm \
+  -v /srv/minecraft/server:/server:ro \
+  -e WORLD_PATH=/server/world \
+  app python3 ingest/advancement_sync.py
+
+# On the host
 cp ingest/config.ini.example ingest/config.ini   # then edit
+python3 -m pip install -r ingest/requirements.txt
 python3 ingest/advancement_sync.py ingest/config.ini
 python3 ingest/advancement_sync.py ingest/config.ini --dry-run   # count only
 ```
 
-Requires `mysql-connector-python` (`paramiko` only when SFTP is enabled).
+`mysql-connector-python` is always required; `paramiko` is bundled in the image
+and only needed on the host when SFTP is enabled.
 
 Until it has run once, the two achievement leaderboards, the **Advancements**
 page and the **Datapack Features** page are empty (they render normally, with no
