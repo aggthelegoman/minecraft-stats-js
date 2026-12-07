@@ -24,3 +24,8 @@ __pycache__
 
 # Documentation is not needed at runtime
 docs
+
+# App-store manifests and publishing assets are not needed at runtime
+deploy
+templates
+ca_profile.xml

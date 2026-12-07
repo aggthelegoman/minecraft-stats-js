@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { config } from './config.js';
 import { pool } from './db.js';
 import { getColumnCollation, ensureTableCollation } from './migrations.js';
 
@@ -86,6 +88,42 @@ const APP_TABLES = [
 /** True when a query failed because an optional app table hasn't been created. */
 export function isMissingTable(err) {
   return Boolean(err) && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146);
+}
+
+/**
+ * Apply `db/schema.sql` to the configured database.
+ *
+ * Every statement uses `CREATE TABLE IF NOT EXISTS`, so this is safe on an
+ * existing ingestion database and on every restart. It lets image-based
+ * deployments (Unraid, CasaOS, Runtipi, plain `docker run`) initialise a fresh
+ * database without mounting the schema file into MariaDB.
+ *
+ * @returns {Promise<string[]>} names of tables that did not exist yet
+ */
+export async function ensureCoreTables() {
+  const sql = fs.readFileSync(config.paths.schema, 'utf8').replace(/^\s*--.*$/gm, '');
+  const statements = sql
+    .split(';')
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+
+  const [rows] = await pool.query(
+    'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()'
+  );
+  const existing = new Set(rows.map((row) => row.TABLE_NAME));
+  const created = [];
+
+  for (const statement of statements) {
+    const match = /CREATE TABLE IF NOT EXISTS\s+`?([A-Za-z0-9_]+)`?/i.exec(statement);
+    const name = match ? match[1] : null;
+    await pool.query(statement);
+    if (name && !existing.has(name)) {
+      created.push(name);
+      existing.add(name);
+    }
+  }
+
+  return created;
 }
 
 /**

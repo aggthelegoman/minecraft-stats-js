@@ -1,0 +1,48 @@
+services:
+  minecraft-stats:
+    image: ghcr.io/aggthelegoman/minecraft-stats-js:0.1.1
+    container_name: minecraft-stats
+    restart: unless-stopped
+    depends_on:
+      minecraft-stats-db:
+        condition: service_healthy
+    environment:
+      - TZ=${TZ}
+      - PORT=3000
+      - DB_HOST=minecraft-stats-db
+      - DB_PORT=3306
+      - DB_NAME=minecraft_stats
+      - DB_USER=minecraft_user
+      - DB_PASSWORD=${DB_PASSWORD}
+      - ADMIN_USER=admin
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - SESSION_SECRET=${SESSION_SECRET}
+      - SITE_TITLE=${SITE_TITLE}
+      - FETCH_HEADS_ON_DEMAND=1
+    volumes:
+      - ${APP_DATA_DIR}/data/skins:/app/player_skins
+    x-runtipi:
+      internal_port: 3000
+      is_main: true
+
+  minecraft-stats-db:
+    image: mariadb:11.8
+    container_name: minecraft-stats-db
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ}
+      - MARIADB_DATABASE=minecraft_stats
+      - MARIADB_USER=minecraft_user
+      - MARIADB_PASSWORD=${DB_PASSWORD}
+      - MARIADB_ROOT_PASSWORD=${DB_ROOT_PASSWORD}
+    volumes:
+      - ${APP_DATA_DIR}/data/db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+x-runtipi:
+  schema_version: 2

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { config } from './config.js';
 import { apiRouter } from './routes/api.js';
 import { adminRouter } from './routes/admin.js';
-import { ensureAppTables } from './ensureTables.js';
+import { ensureAppTables, ensureCoreTables } from './ensureTables.js';
 import { initItemClass } from './itemClass.js';
 import { fetchBedrockHead, fetchJavaHead, HEAD_NAME_RE } from './skins.js';
 import { isFloodgatePlayer } from './bedrock.js';
@@ -122,6 +122,16 @@ app.use((err, _req, res, next) => {
 });
 
 async function start() {
+  try {
+    const created = await ensureCoreTables();
+    if (created.length) console.log(`Created core tables: ${created.join(', ')}`);
+  } catch (err) {
+    // Not fatal when the database already has the ingestion tables. A fresh
+    // deployment with a database user that cannot create tables will fail its
+    // health check and should be fixed by granting CREATE on the database.
+    console.warn(`Could not create core tables (${err.code || err.message}); continuing.`);
+  }
+
   try {
     const created = await ensureAppTables();
     if (created.length) console.log(`Created app tables: ${created.join(', ')}`);

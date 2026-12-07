@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17251b"/>
+      <stop offset="0.55" stop-color="#101a13"/>
+      <stop offset="1" stop-color="#0a100c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.25" cy="0.3" r="0.7">
+      <stop offset="0" stop-color="#4f9d45" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#4f9d45" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#bg)"/>
+  <rect width="1280" height="720" fill="url(#glow)"/>
+
+  <g opacity="0.18" fill="#6abe4b">
+    <rect x="40" y="60" width="48" height="48"/>
+    <rect x="1180" y="92" width="36" height="36"/>
+    <rect x="1090" y="600" width="52" height="52"/>
+    <rect x="150" y="612" width="30" height="30"/>
+  </g>
+
+  <image x="96" y="168" width="384" height="384" xlink:href="icon.svg"/>
+
+  <text x="552" y="292" fill="#f6f1e6" font-family="DejaVu Sans, Arial, sans-serif" font-size="86" font-weight="700">Minecraft Stats</text>
+  <text x="556" y="364" fill="#a9d99a" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="600">Leaderboards for every world</text>
+  <text x="556" y="436" fill="#c9c4b8" font-family="DejaVu Sans, Arial, sans-serif" font-size="30">Play time, blocks, deaths, kills, advancements</text>
+  <text x="556" y="486" fill="#c9c4b8" font-family="DejaVu Sans, Arial, sans-serif" font-size="30">Works with Minecraft 1.8 - 1.21+ stats</text>
+
+  <g transform="translate(556 534)">
+    <rect width="214" height="58" rx="29" fill="#2f6b33"/>
+    <text x="107" y="39" text-anchor="middle" fill="#eaf7e4" font-family="DejaVu Sans, Arial, sans-serif" font-size="26" font-weight="600">Self-hosted</text>
+    <rect x="232" width="252" height="58" rx="29" fill="none" stroke="#3c5a44" stroke-width="3"/>
+    <text x="358" y="39" text-anchor="middle" fill="#b9c9ba" font-family="DejaVu Sans, Arial, sans-serif" font-size="26" font-weight="600">Open source</text>
+  </g>
+</svg>

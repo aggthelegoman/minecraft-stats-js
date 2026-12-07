@@ -75,9 +75,10 @@ including `player_advancements` (a flattened copy of
 - **MariaDB 10.2+ or MySQL 8+** populated by the stats ingestion. The app uses
   window functions and recursive CTEs for merged accounts. Docker Compose can
   run a matching MariaDB 11.8 for you.
-- A database user that can read the ingestion tables and create/alter the
-  app-owned tables. If that is not possible, set `ITEM_CLASS=0` and expect the
-  merge/advancement features to degrade gracefully (see below).
+- A database user that can read the ingestion tables and create/alter tables.
+  The app applies `db/schema.sql` at startup. If the user cannot create tables,
+  create the schema first; set `ITEM_CLASS=0` to avoid the `item_class` cache and
+  expect the merge/advancement features to degrade gracefully (see below).
 - Optional: **Python 3** plus `mysql-connector-python` for the repository's
   `ingest/stats_sync.py` and `ingest/advancement_sync.py` ingestion scripts
   (`paramiko` is only needed when SFTP is enabled).
@@ -356,6 +357,47 @@ The Python ingestion scripts in `ingest/` are intentionally not included in the
 web image. Run them on the host (or in a separate Python container) against the
 database published on `DB_HOST_PORT`.
 
+### Prebuilt images and app stores
+
+Release images are published to GitHub Container Registry for `linux/amd64` and
+`linux/arm64`:
+
+```bash
+docker run -d --name minecraft-stats \
+  -e DB_HOST=host.docker.internal \
+  -e DB_PORT=3306 \
+  -e DB_USER=minecraft_user \
+  -e DB_PASSWORD='...' \
+  -e DB_NAME=minecraft_stats \
+  -e ADMIN_PASSWORD='...' \
+  -e SESSION_SECRET='...' \
+  -p 3000:3000 \
+  --add-host=host.docker.internal:host-gateway \
+  -v minecraft-stats-skins:/app/player_skins \
+  ghcr.io/aggthelegoman/minecraft-stats-js:latest
+```
+
+Use a version tag such as `:0.1.1` instead of `:latest` if you want predictable
+upgrades. Docker Hub mirrors use
+`docker.io/<DOCKERHUB_USERNAME>/minecraft-stats-js`.
+
+On a brand-new database the app now applies `db/schema.sql` at startup, so
+neither `npm run db:init` nor a host-mounted schema file is required. The
+database user needs `CREATE` on the database; if it does not have that, create
+the schema first.
+
+Templates for self-hosted app catalogs live in `deploy/`:
+
+- **Unraid Community Apps** — `ca_profile.xml` plus
+  `templates/minecraft-stats-js.xml` at the repository root.
+- **CasaOS / ZimaOS** — `deploy/casaos/Apps/MinecraftStats/docker-compose.yml`
+  with bundled MariaDB.
+- **Runtipi** — `deploy/runtipi/apps/minecraft-stats/` with bundled MariaDB.
+
+See `deploy/README.md` for publishing, submission and release steps. The
+templates bundle MariaDB where the catalog supports multi-container apps and rely
+on the app's startup schema creation everywhere else.
+
 ---
 
 ## Running without Docker
@@ -369,7 +411,8 @@ npm start                 # http://localhost:3000
 ```
 
 If you are pointing at an existing stats database, you can skip `db:init`: the
-app creates its own tables at startup and leaves the ingestion tables alone.
+app applies the idempotent schema at startup, creates any missing tables and
+leaves the ingestion data alone.
 
 ### Local development with sample data
 
@@ -750,5 +793,11 @@ visible because a player has touched them.
 - **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
   query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
 - **M3 (in progress)** — self-contained Docker Compose stack (app + bundled
-  MariaDB) is done; still planned: a read-only REST API and multi-tenant/SaaS
-  hooks.
+  MariaDB), prebuilt multi-arch images and app-store manifests are done; still
+  planned: a read-only REST API and multi-tenant/SaaS hooks.
+
+---
+
+## License
+
+MIT. See `LICENSE`.

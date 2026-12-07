@@ -1,0 +1,16 @@
+<CommunityApplications>
+  <Profile><![CDATA[
+Minecraft Stats is a fast, self-hosted web front end for a Minecraft server's
+statistics. It reads a MariaDB database populated by the bundled clean-room
+ingestion scripts and shows leaderboards, per-player pages, play time, blocks,
+deaths, kills, crafted items, picked-up items and advancements.
+
+The app supports both the legacy stats format used by Minecraft 1.8 - 1.12 and
+the modern format used by 1.13 and newer. It ships as a small Node.js container
+and works with an existing MariaDB/MySQL database or a new one.
+
+Source, issues and documentation: https://github.com/aggthelegoman/minecraft-stats-js
+  ]]></Profile>
+  <Icon>https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/assets/icon.png</Icon>
+  <WebPage>https://github.com/aggthelegoman/minecraft-stats-js</WebPage>
+</CommunityApplications>

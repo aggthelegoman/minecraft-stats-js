@@ -1,0 +1,54 @@
+{
+  "$schema": "../app-info-schema.json",
+  "name": "Minecraft Stats",
+  "available": true,
+  "port": 8781,
+  "exposable": true,
+  "dynamic_config": true,
+  "id": "minecraft-stats",
+  "description": "A fast, self-hosted web front end for a Minecraft server's statistics. Shows leaderboards, per-player stat pages, play time, blocks, deaths, kills, crafted and picked-up items, and advancements. Supports the legacy stats format used by Minecraft 1.8 - 1.12 and the modern format used by 1.13 and newer.",
+  "tipi_version": 1,
+  "version": "0.1.1",
+  "categories": ["gaming", "utilities"],
+  "short_desc": "Leaderboards and player pages for Minecraft server stats.",
+  "author": "aggthelegoman",
+  "source": "https://github.com/aggthelegoman/minecraft-stats-js",
+  "website": "https://github.com/aggthelegoman/minecraft-stats-js",
+  "form_fields": [
+    {
+      "type": "random",
+      "label": "Database password",
+      "min": 32,
+      "env_variable": "DB_PASSWORD"
+    },
+    {
+      "type": "random",
+      "label": "Database root password",
+      "min": 32,
+      "env_variable": "DB_ROOT_PASSWORD"
+    },
+    {
+      "type": "random",
+      "label": "Admin password",
+      "min": 24,
+      "env_variable": "ADMIN_PASSWORD"
+    },
+    {
+      "type": "random",
+      "label": "Session secret",
+      "min": 48,
+      "env_variable": "SESSION_SECRET"
+    },
+    {
+      "type": "text",
+      "label": "Site title",
+      "placeholder": "Minecraft Server Stats",
+      "default": "Minecraft Server Stats",
+      "env_variable": "SITE_TITLE"
+    }
+  ],
+  "supported_architectures": ["amd64", "arm64"],
+  "created_at": 1765000000000,
+  "updated_at": 1765000000000,
+  "min_tipi_version": "4.5.0"
+}

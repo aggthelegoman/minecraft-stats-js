@@ -1,0 +1,53 @@
+<Container version="2">
+  <Name>Minecraft Stats</Name>
+  <Repository>ghcr.io/aggthelegoman/minecraft-stats-js:0.1.1</Repository>
+  <Registry>https://ghcr.io/aggthelegoman/minecraft-stats-js</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+
+  <Icon>https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/assets/icon.png</Icon>
+  <WebUI>http://[IP]:[PORT:3000]</WebUI>
+  <Overview>A fast web front end for Minecraft server statistics, with leaderboards, player pages and advancements.</Overview>
+  <Description><![CDATA[
+Minecraft Stats is a self-hosted web front end for a Minecraft server's statistics database.
+
+It shows server-wide leaderboards, per-player stat pages, play time, blocks placed and broken, deaths, kills, crafted and picked-up items, and advancements. It supports both the legacy stats format used by Minecraft 1.8 - 1.12 and the modern format used by 1.13 and newer.
+
+This container contains only the web app. It needs a MariaDB or MySQL database. Point it at an existing stats database, or create an empty database and user for it. On first start the app creates its tables automatically if the database user has CREATE privileges.
+
+The repository includes clean-room Python ingestion scripts for copying a server's `world/stats` and `world/advancements` folders into the database. See the project README for the full setup.
+  ]]></Description>
+  <Support>https://github.com/aggthelegoman/minecraft-stats-js/issues</Support>
+  <Project>https://github.com/aggthelegoman/minecraft-stats-js</Project>
+  <TemplateURL>https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/templates/minecraft-stats-js.xml</TemplateURL>
+  <ReadMe>https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/unraid/README.md</ReadMe>
+  <Category>GameServers: Tools:Utilities</Category>
+  <ExtraSearchTerms>minecraft statistics stats leaderboard advancements playtime</ExtraSearchTerms>
+  <Requires>A MariaDB/MySQL database. The app creates its tables on first start if the database user can create tables.</Requires>
+  <Changes>Initial release. Supports Minecraft 1.8 - 1.12 legacy stats and 1.13+ modern stats.</Changes>
+  <Date>2026-12-06</Date>
+  <MinVer>6.12</MinVer>
+  <License>MIT</License>
+  <Screenshot>https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/assets/thumbnail.png</Screenshot>
+
+  <Config Name="WebUI port" Target="3000" Default="3000" Mode="tcp" Description="Port for the web interface." Type="Port" Display="always" Required="true" Mask="false"/>
+  <Config Name="Player head cache" Target="/app/player_skins" Default="/mnt/user/appdata/minecraft-stats-js/player_skins" Mode="rw" Description="Cached player head images. Safe to back up or delete." Type="Path" Display="always" Required="true" Mask="false"/>
+
+  <Config Name="Database host" Target="DB_HOST" Default="172.17.0.1" Description="Host name or IP of the MariaDB/MySQL server. 172.17.0.1 is the Docker bridge gateway (the Unraid host). Use the container name if the database is on a shared Docker network." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Database port" Target="DB_PORT" Default="3306" Description="MariaDB/MySQL port." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Database name" Target="DB_NAME" Default="minecraft_stats" Description="Database containing the stats tables." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Database user" Target="DB_USER" Default="minecraft_user" Description="Database user. It needs SELECT, INSERT, UPDATE, DELETE and CREATE on the database." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Database password" Target="DB_PASSWORD" Default="" Description="Password for the database user." Type="Variable" Display="always" Required="true" Mask="true"/>
+
+  <Config Name="Admin user" Target="ADMIN_USER" Default="admin" Description="Username for /admin. Change it before exposing the site to the internet." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Admin password" Target="ADMIN_PASSWORD" Default="" Description="Password for /admin. Set a strong value before exposing the site." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Session secret" Target="SESSION_SECRET" Default="" Description="Optional random string used to sign admin sessions. Leave empty to derive one from the admin credentials." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+
+  <Config Name="Site title" Target="SITE_TITLE" Default="Minecraft Server Stats" Description="Title shown in the site header and browser tab." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Site logo URL" Target="SITE_LOGO_URL" Default="" Description="Optional URL for a custom logo image." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Fetch player heads" Target="FETCH_HEADS_ON_DEMAND" Default="1" Description="Set to 1 to fetch missing Java and Bedrock player heads on demand. Set to 0 for an offline deployment." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+
+  <ExtraParams>--add-host=host.docker.internal:host-gateway</ExtraParams>
+</Container>

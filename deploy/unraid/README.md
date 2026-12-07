@@ -1,0 +1,54 @@
+# Minecraft Stats on Unraid
+
+This folder contains the instructions shown by Community Apps. The app template
+itself is `templates/minecraft-stats-js.xml` at the repository root.
+
+## Before installing
+
+1. Install a MariaDB container from Community Apps (or use an existing
+   MariaDB/MySQL server).
+2. Create a database and user for the app. With the official MariaDB image,
+   open its console and run:
+
+   ```sql
+   CREATE DATABASE IF NOT EXISTS minecraft_stats
+     CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER IF NOT EXISTS 'minecraft_user'@'%'
+     IDENTIFIED BY 'replace-with-a-real-password';
+   GRANT ALL PRIVILEGES ON minecraft_stats.* TO 'minecraft_user'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+   Replace `replace-with-a-real-password` with a strong password. The app uses
+   that same password in its **Database password** setting.
+
+3. Make sure the MariaDB container publishes port `3306` on the host.
+
+## Install the app
+
+Install **Minecraft Stats** from Community Apps and set at least:
+
+- **Database host**: `172.17.0.1` (the Docker bridge gateway, which is the
+  Unraid host). If you put both containers on the same custom Docker network,
+  use the MariaDB container name instead.
+- **Database password**: the password from step 2.
+- **Admin password**: a strong password for `/admin`.
+
+The app creates its tables automatically on first start. This requires the
+database user to have `CREATE` on the `minecraft_stats` database, which the
+grant above provides.
+
+Open the WebUI, then populate the database with the Python ingestion scripts
+from the project README. A fresh database shows an empty site, not an error.
+
+## Updating
+
+The template pins an image tag. Change the **Repository** field to a newer
+release tag, or ask for the template to be updated. Release notes and tags are
+on GitHub:
+
+<https://github.com/aggthelegoman/minecraft-stats-js/releases>
+
+## Support
+
+<https://github.com/aggthelegoman/minecraft-stats-js/issues>
