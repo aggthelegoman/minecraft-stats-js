@@ -1,5 +1,8 @@
 # Minecraft Stats (JS)
 
+[![Docker Hub](https://img.shields.io/badge/Docker_Hub-aggthelegoman%2Fminecraft--stats--js-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/r/aggthelegoman/minecraft-stats-js)
+[![Unraid](https://img.shields.io/badge/Unraid-Community_Apps-F15A2C?style=for-the-badge)](https://ca.unraid.net/apps?q=Minecraft-Stats)
+
 A lightweight web front end for a Minecraft server's statistics. It reads a
 MariaDB database with the same layout as the
 [IcyRooPaws *Minecraft-Statistics-to-MySQL*](https://github.com/IcyRooPaws/Minecraft-Statistics-to-MySQL)
