@@ -1,4 +1,28 @@
 services:
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-minecraft_stats}
+      MARIADB_USER: ${DB_USER:-minecraft_user}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-change_me}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change_root_me}
+    ports:
+      # Published so the Python ingestion scripts can reach the database from
+      # the host. Change DB_HOST_PORT in .env if 3306 is already in use.
+      - "${DB_HOST_PORT:-3306}:3306"
+    volumes:
+      # Database files survive container rebuilds and `docker compose down`.
+      - db_data:/var/lib/mysql
+      # Applied automatically the first time the data volume is created.
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
   app:
     build:
       context: .
@@ -11,6 +35,15 @@ services:
       NODE_ENV: production
       # Keep the container port stable; the host port comes from PORT in .env.
       PORT: 3000
+      # Compose uses the bundled `db` service unless DB_HOST is set in .env.
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USER: ${DB_USER:-minecraft_user}
+      DB_PASSWORD: ${DB_PASSWORD:-change_me}
+      DB_NAME: ${DB_NAME:-minecraft_stats}
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "${PORT:-3000}:3000"
     extra_hosts:
@@ -31,4 +64,5 @@ services:
       retries: 3
 
 volumes:
+  db_data:
   player_skins:

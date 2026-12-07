@@ -70,10 +70,11 @@ including `player_advancements` (a flattened copy of
 
 ## Requirements
 
-- **Node.js 20+** and npm (the app uses the built-in `fetch` and recursive CTEs
-  in the database, not in Node).
+- **Docker Engine + Docker Compose v2** for the recommended setup, **or**
+  **Node.js 20+** and npm to run it directly.
 - **MariaDB 10.2+ or MySQL 8+** populated by the stats ingestion. The app uses
-  window functions and recursive CTEs for merged accounts.
+  window functions and recursive CTEs for merged accounts. Docker Compose can
+  run a matching MariaDB 11.8 for you.
 - A database user that can read the ingestion tables and create/alter the
   app-owned tables. If that is not possible, set `ITEM_CLASS=0` and expect the
   merge/advancement features to degrade gracefully (see below).
@@ -87,32 +88,122 @@ including `player_advancements` (a flattened copy of
 
 ---
 
-## Setup
+## Quick start (Docker Compose)
+
+Docker Compose is the easiest way to run the site. It starts two containers:
+
+- **`db`** — MariaDB 11.8, initialised from `db/schema.sql`.
+- **`app`** — this Node web app, connected to `db`.
+
+### 1. Get the code
 
 ```bash
-cp .env.example .env      # then edit it
-npm install
-npm start                 # http://localhost:3000
+git clone https://github.com/aggthelegoman/minecraft-stats-js.git
+cd minecraft-stats-js
 ```
 
-The app creates its own tables (`player_advancements`, `custom_leaderboards`,
-`item_class`, `player_merges`, `merge_settings`, `app_settings`) automatically at startup, so
-pointing `.env` at an existing stats database is enough. `npm run db:init` is
-only needed to create a brand-new database (or use `npm run db:reset` for a
-scratch database). If a table cannot be created, the related feature degrades
-gracefully instead of taking the site down.
+### 2. Configure
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and change at least:
+
+| Variable | Change it to |
+| --- | --- |
+| `DB_PASSWORD` | a password for the app's database user |
+| `DB_ROOT_PASSWORD` | a password for MariaDB's root user |
+| `ADMIN_PASSWORD` | a password for `/admin` |
+| `SESSION_SECRET` | a long random string |
+| `SITE_TITLE` | your server's name (optional) |
+
+Leave `DB_HOST` commented out to use the bundled `db` service. `DB_PORT=3306`
+and `DB_NAME=minecraft_stats` already match it. If port `3306` is already used
+on the host, change `DB_HOST_PORT` (for example `DB_HOST_PORT=3307`); the app
+still talks to the database internally on port `3306`.
+
+### 3. Start the stack
+
+```bash
+docker compose up -d --build
+```
+
+The first run pulls MariaDB, creates the database, and applies the schema. It
+can take a minute. Check progress with:
+
+```bash
+docker compose ps
+docker compose logs -f
+```
+
+Open **http://localhost:3000** (or the `PORT` from `.env`) once both containers
+show `healthy`.
+
+### 4. Load your stats
+
+The database starts empty. Sync your world into it from the repository root:
+
+```bash
+cp ingest/config.ini.example ingest/config.ini
+```
+
+Edit `ingest/config.ini`:
+
+- `[paths] world_path` — the world folder that contains `stats/`
+- `[mysql] host = 127.0.0.1`
+- `[mysql] port = 3306` (or your `DB_HOST_PORT`)
+- `[mysql] user`, `password`, `database` — the same values as `.env`
+
+Then run (install the one Python dependency first if needed):
+
+```bash
+python3 -m pip install mysql-connector-python
+python3 ingest/stats_sync.py ingest/config.ini
+```
+
+Refresh the site. Re-run the sync whenever you want updated numbers; it is
+idempotent. See [Ingesting stats](#ingesting-stats) for legacy versions,
+SFTP, and dry runs.
+
+### 5. Everyday commands
+
+```bash
+docker compose logs -f app       # web app logs
+docker compose logs -f db        # database logs
+docker compose restart app       # restart the web app
+docker compose up -d --build     # rebuild after pulling changes
+docker compose down              # stop; data is kept
+docker compose down -v           # stop and DELETE database + head caches
+```
+
+> `docker compose down -v` permanently deletes the `db_data` and
+> `player_skins` volumes. Back up first if the data matters.
+
+The app also creates its own tables (`player_advancements`,
+`custom_leaderboards`, `item_class`, `player_merges`, `merge_settings`,
+`app_settings`) automatically at startup. If a table cannot be created, the
+related feature degrades gracefully instead of taking the site down.
 
 > **Player timestamps:** the stats ingestion stamps `players.first_seen` when it
 > first inserts a row and `players.last_seen` every time it imports stats.
 > Minecraft's stats files do not record logins, so these are *not* real
 > join/logout times; the UI labels them **First tracked** and **Last synced**.
 
+---
+
+## Configuration
+
 ### `.env`
 
 | Variable | Purpose |
 | --- | --- |
 | `PORT` | HTTP port (default `3000`) |
-| `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | Database connection |
+| `DB_HOST` | Database host. Leave unset for the bundled Compose database, or set an external host (see below) |
+| `DB_PORT` | Database port (default `3306`) |
+| `DB_USER` / `DB_PASSWORD` / `DB_NAME` | Database credentials |
+| `DB_ROOT_PASSWORD` | MariaDB root password for the bundled Compose database only |
+| `DB_HOST_PORT` | Host port published for the bundled database, used by ingestion scripts run on the host (default `3306`) |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | Credentials for the admin page |
 | `SESSION_SECRET` | HMAC key for admin session cookies (optional; derived from the admin credentials if unset) |
 | `SESSION_TTL_HOURS` | Admin session lifetime (default `12`) |
@@ -122,6 +213,8 @@ gracefully instead of taking the site down.
 | `BEDROCK_ALLOW_DEFAULT_SKINS` | Set to `1` to cache a Bedrock player's default Steve/Alex skin when no real one is available (default: show the placeholder) |
 | `PLAYER_SKINS_DIR` | Override the head-image folder (default: `./player_skins`) |
 | `DATA_DIR` | *Dev only.* Folder with sample data for `npm run db:seed` |
+
+### Player heads
 
 Player heads are served from `./player_skins/` at `/skins`. Names follow the
 existing convention:
@@ -179,36 +272,74 @@ Consequences:
 Set `FETCH_HEADS_ON_DEMAND=0` to keep the server from making outbound requests;
 new players then show the placeholder until `npm run fetch-heads` is run.
 
-### Docker
+## Docker details
 
-The repository includes a production-oriented `Dockerfile`, `.dockerignore`,
-and `docker-compose.yml`. The image runs as the non-root `node` user and
-installs only production dependencies.
+### What the stack contains
+
+- **`db`** runs the official `mariadb:11.8` image. On first start it creates
+  `DB_NAME`, creates `DB_USER`, and runs `db/schema.sql`.
+- **`app`** builds this repository's `Dockerfile` and runs as the non-root
+  `node` user with production dependencies only.
+- **`db_data`** stores MariaDB's files. **`player_skins`** stores cached player
+  heads. Both survive `docker compose down` and image rebuilds; only
+  `docker compose down -v` deletes them.
+
+The app health check calls `GET /api/health`, which runs `SELECT 1` against the
+database and returns HTTP 503 when it is unreachable. Compose waits for the
+database to be healthy before starting the app.
+
+### Using an existing database
+
+If you already have a populated MariaDB, you do not need the bundled `db`
+service. Set the connection in `.env` and start only the app:
 
 ```bash
-cp .env.example .env      # edit DB_* and admin credentials first
-docker compose up -d --build
-docker compose logs -f
+# In .env:
+# DB_HOST=host.docker.internal   # MariaDB on the Docker host (Linux/macOS/Windows)
+# DB_HOST=192.168.1.50           # MariaDB on another machine
+# DB_PORT=3306
+# DB_USER=...
+# DB_PASSWORD=...
+# DB_NAME=minecraft_stats
+
+docker compose up -d --no-deps app
 ```
 
-The app is then available at `http://localhost:3000` (or the `PORT` value in
-`.env`). Cached player heads live in the `player_skins` named volume, so they
-survive container rebuilds.
+`127.0.0.1` inside a container means the container itself, not the host. The
+Compose file already adds the `host-gateway` mapping on Linux, so
+`host.docker.internal` works on all three platforms. If the database is another
+container, put it on the same Docker network and use its service name as
+`DB_HOST`.
 
-**Connecting to MariaDB from the container.** `127.0.0.1` inside a container
-means the container itself, not the host. Choose the address that matches your
-setup:
+The bundled `db` service is always defined, but `--no-deps` prevents Compose
+from starting it. If it is already running from an earlier attempt, stop it with
+`docker compose stop db`.
 
-- MariaDB on the Docker host: set `DB_HOST=host.docker.internal` in `.env`.
-  The Compose file adds the `host-gateway` mapping needed on Linux.
-- MariaDB in another container: set `DB_HOST` to that service/container name
-  and put both containers on the same Docker network.
-- MariaDB on another machine: use its hostname or IP address.
+### Backups and restores
 
-The container health check calls `GET /api/health`, which runs `SELECT 1`
-against the configured database and returns HTTP 503 when it is unreachable.
+```bash
+# Backup
+docker compose exec -T db sh -c \
+  'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' \
+  > minecraft_stats.sql
 
-To run without Compose:
+# Restore into an empty database
+docker compose exec -T db sh -c \
+  'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' \
+  < minecraft_stats.sql
+```
+
+The schema in `db/schema.sql` only runs when the `db_data` volume is first
+created. Changing `DB_USER`, `DB_PASSWORD`, or `DB_ROOT_PASSWORD` later does
+**not** update credentials in an existing volume. Either change them inside
+MariaDB or, for a disposable database, recreate the volume:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+### Running the web image without Compose
 
 ```bash
 docker build -t minecraft-stats-js .
@@ -223,7 +354,22 @@ docker run -d --name minecraft-stats \
 
 The Python ingestion scripts in `ingest/` are intentionally not included in the
 web image. Run them on the host (or in a separate Python container) against the
-same database.
+database published on `DB_HOST_PORT`.
+
+---
+
+## Running without Docker
+
+```bash
+cp .env.example .env
+# Set DB_HOST=127.0.0.1 and DB_PORT to your MariaDB/MySQL server.
+npm install
+npm run db:init           # only for a brand-new database
+npm start                 # http://localhost:3000
+```
+
+If you are pointing at an existing stats database, you can skip `db:init`: the
+app creates its own tables at startup and leaves the ingestion tables alone.
 
 ### Local development with sample data
 
@@ -603,5 +749,6 @@ visible because a player has touched them.
 
 - **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
   query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
-- **M3 (partly done)** — containerisation (Dockerfile + Compose); still planned:
-  a read-only REST API and multi-tenant/SaaS hooks.
+- **M3 (in progress)** — self-contained Docker Compose stack (app + bundled
+  MariaDB) is done; still planned: a read-only REST API and multi-tenant/SaaS
+  hooks.
