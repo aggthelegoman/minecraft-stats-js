@@ -2,7 +2,7 @@
 
 A lightweight web front end for a Minecraft server's statistics. It reads a
 MariaDB database with the same layout as the
-[RooByteNet *Minecraft-Statistics-to-MySQL*](https://github.com/RooByteNet/Minecraft-Statistics-to-MySQL)
+[IcyRooPaws *Minecraft-Statistics-to-MySQL*](https://github.com/IcyRooPaws/Minecraft-Statistics-to-MySQL)
 ingestion and presents leaderboards, per-player pages and datapack features in a
 fast, themable, dependency-light web app.
 
@@ -91,7 +91,12 @@ including `player_advancements` (a flattened copy of
 
 ## Quick start (Docker Compose)
 
-Docker Compose is the easiest way to run the site. It starts two containers:
+If you use Unraid or CasaOS/ZimaOS, install **Minecraft-Stats** from the app
+store instead — see
+[Prebuilt images and app stores](#prebuilt-images-and-app-stores). The steps
+below are for a plain Docker host.
+
+Docker Compose starts two containers:
 
 - **`db`** — MariaDB 11.8, initialised from `db/schema.sql`.
 - **`app`** — this Node web app, connected to `db`.
@@ -359,8 +364,12 @@ database published on `DB_HOST_PORT`.
 
 ### Prebuilt images and app stores
 
-Release images are published to GitHub Container Registry for `linux/amd64` and
-`linux/arm64`:
+Release images are published for `linux/amd64` and `linux/arm64` to both GitHub
+Container Registry and Docker Hub. The same tags exist on each registry:
+
+- `ghcr.io/aggthelegoman/minecraft-stats-js:<tag>`
+- [`aggthelegoman/minecraft-stats-js:<tag>`](https://hub.docker.com/r/aggthelegoman/minecraft-stats-js)
+  (Docker Hub)
 
 ```bash
 docker run -d --name minecraft-stats \
@@ -378,25 +387,36 @@ docker run -d --name minecraft-stats \
 ```
 
 Use a version tag such as `:0.1.1` instead of `:latest` if you want predictable
-upgrades. Docker Hub mirrors use
-`docker.io/<DOCKERHUB_USERNAME>/minecraft-stats-js`.
+upgrades. Available tags include `latest`, `0.1`, `0.1.1`, `v0.1.1`, `main`, and
+`sha-<commit>` on both registries. Swap the image name in the command above for
+the Docker Hub one if you prefer it.
 
 On a brand-new database the app now applies `db/schema.sql` at startup, so
 neither `npm run db:init` nor a host-mounted schema file is required. The
 database user needs `CREATE` on the database; if it does not have that, create
 the schema first.
 
-Templates for self-hosted app catalogs live in `deploy/`:
+Store listings:
 
-- **Unraid Community Apps** — `ca_profile.xml` plus
-  `templates/minecraft-stats-js.xml` at the repository root.
-- **CasaOS / ZimaOS** — `deploy/casaos/Apps/MinecraftStats/docker-compose.yml`
-  with bundled MariaDB.
-- **Runtipi** — `deploy/runtipi/apps/minecraft-stats/` with bundled MariaDB.
+- **Unraid Community Apps** — live; search for **Minecraft-Stats** in the Apps
+  tab. The Unraid template runs a single web container, so point `DB_HOST` at an
+  existing MariaDB/MySQL server (the default `172.17.0.1` is the Unraid host).
+  The app creates its tables on first start. Template:
+  `templates/minecraft-stats-js.xml`.
+- **CasaOS / ZimaOS** — a third-party store with a bundled MariaDB is available:
+  add
+  `https://cdn.jsdelivr.net/gh/aggthelegoman/minecraft-stats-casaos-store@gh-pages/store.json`
+  as a custom store. The official-store pull request is pending review; you can
+  also paste `deploy/casaos/Apps/MinecraftStats/docker-compose.yml` into the
+  custom-app installer.
+- **Runtipi** — `deploy/runtipi/apps/minecraft-stats/` is a schema-v2 app with a
+  bundled MariaDB for private or community Runtipi stores. The official Runtipi
+  store no longer accepts new apps.
 
-See `deploy/README.md` for publishing, submission and release steps. The
-templates bundle MariaDB where the catalog supports multi-container apps and rely
-on the app's startup schema creation everywhere else.
+See `deploy/README.md` for publishing and release steps, and the
+[releases page](https://github.com/aggthelegoman/minecraft-stats-js/releases)
+for version notes. Templates bundle MariaDB where the catalog supports
+multi-container apps and rely on the app's startup schema creation elsewhere.
 
 ---
 
@@ -793,8 +813,9 @@ visible because a player has touched them.
 - **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
   query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
 - **M3 (in progress)** — self-contained Docker Compose stack (app + bundled
-  MariaDB), prebuilt multi-arch images and app-store manifests are done; still
-  planned: a read-only REST API and multi-tenant/SaaS hooks.
+  MariaDB), prebuilt multi-arch images and app-store publishing are done
+  (Unraid is live; CasaOS/ZimaOS is in review); still planned: a read-only REST
+  API and multi-tenant/SaaS hooks.
 
 ---
 

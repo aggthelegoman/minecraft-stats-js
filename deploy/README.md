@@ -6,7 +6,8 @@ self-hosted app catalogs. The runtime web app does not use any of these files.
 ## Published images
 
 `.github/workflows/publish-image.yml` builds `linux/amd64` and `linux/arm64`
-images and pushes them to GitHub Container Registry:
+images, pushes them to GitHub Container Registry, then mirrors the same tags to
+Docker Hub:
 
 ```text
 ghcr.io/aggthelegoman/minecraft-stats-js:main
@@ -14,6 +15,12 @@ ghcr.io/aggthelegoman/minecraft-stats-js:latest
 ghcr.io/aggthelegoman/minecraft-stats-js:0.1.1
 ghcr.io/aggthelegoman/minecraft-stats-js:0.1
 ghcr.io/aggthelegoman/minecraft-stats-js:sha-<commit>
+
+aggthelegoman/minecraft-stats-js:main
+aggthelegoman/minecraft-stats-js:latest
+aggthelegoman/minecraft-stats-js:0.1.1
+aggthelegoman/minecraft-stats-js:0.1
+aggthelegoman/minecraft-stats-js:sha-<commit>
 ```
 
 `main` publishes branch and `latest` tags. A `v*.*.*` tag publishes the semantic
@@ -40,18 +47,19 @@ version tags and moves `latest`.
 
 The manifests below pin `0.1.1`. Update them when you publish a new release.
 
-### Docker Hub mirror (optional)
+### Docker Hub mirror
 
-The workflow can mirror every tag it publishes to Docker Hub without rebuilding.
-
-1. Create a Docker Hub account and an access token with read/write permission.
-2. Add repository secrets **`DOCKERHUB_USERNAME`** (the account name) and
-   **`DOCKERHUB_TOKEN`** (the access token).
-3. Re-run the workflow. The mirror step is skipped automatically when the
-   secrets are absent.
+The workflow mirrors every tag it publishes to Docker Hub without rebuilding, so
+both registries serve the same multi-arch manifests. It is enabled by the
+repository secrets **`DOCKERHUB_USERNAME`** (the Docker ID, not the email) and
+**`DOCKERHUB_TOKEN`** (an access token with read/write permission). The repository
+`minecraft-stats-js` must exist under that namespace; keep it public so anonymous
+pulls work. If either secret is absent, the mirror steps are skipped.
 
 The mirrored image is
-`docker.io/<DOCKERHUB_USERNAME>/minecraft-stats-js:<tag>`.
+`docker.io/<DOCKERHUB_USERNAME>/minecraft-stats-js:<tag>`. Mirroring only copies
+the tags produced by the current run, so re-run the workflow on a release tag if
+the Docker Hub copy is missing version tags.
 
 ### Why not linuxserver.io
 
@@ -74,6 +82,11 @@ The app template points at a single web container. Unraid templates cannot
 install two containers in one click, so the README walks users through creating
 a database on an existing MariaDB container. The app creates its own tables on
 first start.
+
+**Status:** submitted and live in Community Apps as **Minecraft-Stats** (first
+seen 2026-12-07). Community Apps reads the template from `main`, so edits for
+future releases go live on the next catalog scan; resubmitting is not normally
+required.
 
 Submission requires:
 
@@ -106,12 +119,20 @@ The compose file bundles MariaDB and carries the `x-casaos` metadata used by the
 app store. The app creates the schema on first start, so no host-mounted
 `schema.sql` is required.
 
-Use it in one of two ways:
+**Status:** the official-store pull request is open at
+<https://github.com/IceWhaleTech/CasaOS-AppStore/pull/1206>, and a third-party
+store is already published at
+<https://cdn.jsdelivr.net/gh/aggthelegoman/minecraft-stats-casaos-store@gh-pages/store.json>
+(rebuilt from
+<https://github.com/aggthelegoman/minecraft-stats-casaos-store>).
 
-- **Official store:** open a pull request against
-  <https://github.com/IceWhaleTech/CasaOS-AppStore> adding the `MinecraftStats`
-  folder under `Apps/`. The official store is curated and its CI rebuilds the
-  published `store.json`.
+Use it in one of three ways:
+
+- **Custom store (available now):** add the `store.json` URL above as an app
+  store source in CasaOS/ZimaOS.
+- **Official store:** the pull request above adds the `MinecraftStats` folder
+  under `Apps/`. The official store is curated and its CI rebuilds the published
+  `store.json` after merge.
 - **Custom app:** paste the compose file into CasaOS's custom-app / compose
   installer and change the default database, root, admin and session passwords
   before starting.
@@ -139,18 +160,19 @@ The app uses Runtipi's compose schema v2 (`x-runtipi.schema_version: 2`,
 `internal_port: 3000`, `is_main: true`) and bundles MariaDB. The config form
 generates the database, root, admin and session passwords.
 
-To publish:
+**Status:** the official Runtipi store no longer accepts new applications, so
+this manifest is intended for a private or community store instead of a pull
+request against `runtipi/runtipi-appstore`.
 
-1. Fork <https://github.com/runtipi/runtipi-appstore>.
-2. Copy `deploy/runtipi/apps/minecraft-stats` to `apps/minecraft-stats`.
-3. Run the store's own checks (`bun install`, then its test/lint commands).
-4. Open a pull request.
+To publish it as a community store:
+
+1. Copy `deploy/runtipi/apps/minecraft-stats` to `apps/minecraft-stats` in a
+   repository with the same `apps/<app-id>/` layout.
+2. Add it as a custom app store in Runtipi.
+3. Update the manifest and re-publish whenever a release changes the image tag.
 
 For each release, update `version` in `config.json`, the image tag in
 `docker-compose.yml`, and `updated_at` / `tipi_version`.
-
-Runtipi also supports private app stores. Point it at a repository with the same
-`apps/<app-id>/` layout if you do not want to wait for the public catalog.
 
 ---
 
@@ -163,20 +185,25 @@ Runtipi also supports private app stores. Point it at a repository with the same
    - `deploy/runtipi/apps/minecraft-stats/docker-compose.yml`
 3. Update `version` / `updated_at` in the Runtipi `config.json`.
 4. Commit, push `main`, then tag `vX.Y.Z` and push the tag.
-5. Confirm the GHCR packages are public and both architectures are present:
+5. Confirm both registries are public and both architectures are present:
 
    ```bash
    docker buildx imagetools inspect \
      ghcr.io/aggthelegoman/minecraft-stats-js:X.Y.Z
+
+   docker buildx imagetools inspect \
+     aggthelegoman/minecraft-stats-js:X.Y.Z
    ```
 
-6. Open the catalog pull requests or the Unraid submission.
+6. Push the updated manifests. Unraid picks up template changes from `main` on
+   its next catalog scan, and the third-party CasaOS store rebuilds `gh-pages`
+   on push.
 
 ## Remaining manual requirements
 
 - A GitHub account with permission to publish packages for this repository.
-- A Docker Hub account and access token for the optional mirror.
-- An Unraid account for the Community Apps submission form.
-- Public GHCR package visibility.
+- A Docker Hub account and access token, configured as repository secrets.
+- Public visibility for both the GHCR package and the Docker Hub repository.
+- The Unraid listing is live; resubmit only if it is removed from the catalog.
 - Catalog pull requests are maintained by their own reviewers; nothing here
   guarantees acceptance.
