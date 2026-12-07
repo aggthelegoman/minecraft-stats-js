@@ -801,3 +801,6 @@ visible because a player has touched them.
 ## License
 
 MIT. See `LICENSE`.
+
+## AI Disclosure
+While I know some programming and the original python version of this app was written by me, much of this code base was written with AI, specifically using opencode. Please open an Issue if you find any bugs.
