@@ -61,6 +61,22 @@ The mirrored image is
 the tags produced by the current run, so re-run the workflow on a release tag if
 the Docker Hub copy is missing version tags.
 
+### Docker Hub overview
+
+Docker Hub only hosts the image and a Markdown "Overview"; it does not serve a
+Compose file. The repository therefore ships:
+
+- `docker-compose.hub.yml` — a pull-only Compose stack (web app + MariaDB) that
+  uses the published image instead of building from source.
+- `deploy/dockerhub/overview.md` — the Docker Hub description: quick start, the
+  full Compose template, and a table of every supported environment variable.
+
+The **Update Docker Hub overview** step in
+`.github/workflows/publish-image.yml` PATCHes the repository description from
+`deploy/dockerhub/overview.md` on every publish, using the same
+`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets as the mirror. Edit the
+Markdown file and push to `main` (or re-run the workflow) to update the Hub page.
+
 ### Why not linuxserver.io
 
 LinuxServer.io builds and maintains its own images. It does not generally adopt

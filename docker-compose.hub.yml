@@ -1,0 +1,71 @@
+# Pull-only Docker Compose file for the published image.
+#
+# Usage:
+#   1. Save this file as docker-compose.yml.
+#   2. Create a .env file next to it (see the table on Docker Hub / README).
+#   3. docker compose up -d
+#
+# This file does not build from source. It always pulls
+# aggthelegoman/minecraft-stats-js:<IMAGE_TAG> from Docker Hub.
+
+services:
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-minecraft_stats}
+      MARIADB_USER: ${DB_USER:-minecraft_user}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  app:
+    image: aggthelegoman/minecraft-stats-js:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      # The container port is always 3000. The host port comes from PORT.
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-minecraft_stats}
+      DB_USER: ${DB_USER:-minecraft_user}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      WORLD_PATH: ${WORLD_PATH:-/server/world}
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - player_skins:/app/player_skins
+      # Optional: mount the Minecraft server root (the folder containing both
+      # world/ and usercache.json). Uncomment and change the host path.
+      # Keep WORLD_PATH pointing at the world inside this mount.
+      # - /srv/minecraft/server:/server:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  db_data:
+  player_skins:

@@ -87,3 +87,25 @@ jobs:
             echo "Copying ${source} -> ${target}"
             docker buildx imagetools create --tag "$target" "$source"
           done <<< "${{ steps.meta.outputs.tags }}"
+
+      # Keep the Docker Hub Overview in sync with deploy/dockerhub/overview.md.
+      # Uses the same repository secrets as the image mirror above.
+      - name: Update Docker Hub overview
+        if: ${{ env.DOCKERHUB_USERNAME != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$(
+            curl -fsS \
+              -H 'Content-Type: application/json' \
+              -d "{\"username\":\"${DOCKERHUB_USERNAME}\",\"password\":\"${DOCKERHUB_TOKEN}\"}" \
+              https://hub.docker.com/v2/users/login |
+            jq -r '.token'
+          )"
+          jq -Rs '{full_description: .}' deploy/dockerhub/overview.md > /tmp/dockerhub-description.json
+          curl -fsS -X PATCH \
+            -H "Authorization: JWT ${token}" \
+            -H 'Content-Type: application/json' \
+            --data @/tmp/dockerhub-description.json \
+            "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/minecraft-stats-js/" > /dev/null
+          echo "Updated Docker Hub overview for ${DOCKERHUB_USERNAME}/minecraft-stats-js"

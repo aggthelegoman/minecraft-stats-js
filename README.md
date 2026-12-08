@@ -98,7 +98,9 @@ including `player_advancements` (a flattened copy of
 If you use Unraid or CasaOS/ZimaOS, install **Minecraft-Stats** from the app
 store instead — see
 [Prebuilt images and app stores](#prebuilt-images-and-app-stores). The steps
-below are for a plain Docker host.
+below are for a plain Docker host. If you do not want to build from source, use
+the pull-only [`docker-compose.hub.yml`](docker-compose.hub.yml) template
+instead.
 
 Docker Compose starts two containers:
 
@@ -412,6 +414,21 @@ Container Registry and Docker Hub. The same tags exist on each registry:
 - `ghcr.io/aggthelegoman/minecraft-stats-js:<tag>`
 - [`aggthelegoman/minecraft-stats-js:<tag>`](https://hub.docker.com/r/aggthelegoman/minecraft-stats-js)
   (Docker Hub)
+
+For a pull-only Compose stack (web app + bundled MariaDB), download
+[`docker-compose.hub.yml`](docker-compose.hub.yml) and start it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/docker-compose.hub.yml
+mv docker-compose.hub.yml docker-compose.yml
+# create .env first (see the Docker Hub page or .env.example)
+docker compose up -d
+```
+
+The same template and an environment-variable table are on the
+[Docker Hub page](https://hub.docker.com/r/aggthelegoman/minecraft-stats-js).
+
+To run just the web container against an existing database instead:
 
 ```bash
 docker run -d --name minecraft-stats \
