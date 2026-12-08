@@ -350,16 +350,38 @@ def ensure_advancements_table(conn: MySQLConnection, table: str) -> None:
     conn.commit()
 
 
+PLAYER_NAME_MAX = 32
+
+
+def player_name_for_storage(uuid: str, name: Optional[str]) -> str:
+    """Return a name that fits ``players.name VARCHAR(32)``.
+
+    usercache.json is optional and can be stale, so a missing name falls back to
+    the UUID without hyphens (exactly 32 characters). The 36-character UUID
+    would not fit the column.
+    """
+    value = name or uuid.replace("-", "")
+    return value[:PLAYER_NAME_MAX]
+
+
 def upsert_player(conn: MySQLConnection, uuid: str, name: Optional[str]) -> None:
+    """Insert/update the player row.
+
+    ``players.name`` is NOT NULL, so a missing usercache entry must fall back to
+    the UUID on insert. The ON DUPLICATE clause only replaces the name when a
+    real name is known, so a later sync can fill it in.
+    """
     sql = """
     INSERT INTO `players` (uuid, name, first_seen, last_seen)
     VALUES (%s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
     ON DUPLICATE KEY UPDATE
-        name = COALESCE(VALUES(name), name),
+        name = COALESCE(%s, name),
         last_seen = CURRENT_TIMESTAMP;
     """
+    stored_name = player_name_for_storage(uuid, name)
+    update_name = name[:PLAYER_NAME_MAX] if name else None
     with conn.cursor() as cur:
-        cur.execute(sql, (uuid, name))
+        cur.execute(sql, (uuid, stored_name, update_name))
 
 
 def replace_advancements(

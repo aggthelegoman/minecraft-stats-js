@@ -372,6 +372,58 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(stats_sync.player_name_for_storage(uuid, "A" * 40), "A" * 32)
 
 
+class AdvancementPlayerUpsertTests(unittest.TestCase):
+    """Regression tests for the NOT NULL players.name column.
+
+    Advancement files are keyed by UUID, and usercache.json is optional, so an
+    unknown player must not try to insert a NULL name.
+    """
+
+    class _Cursor:
+        def __init__(self):
+            self.sql = None
+            self.params = None
+
+        def execute(self, sql, params):
+            self.sql = sql
+            self.params = params
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _Conn:
+        def __init__(self):
+            self._cursor = AdvancementPlayerUpsertTests._Cursor()
+
+        def cursor(self):
+            return self._cursor
+
+    UUID = "11111111-2222-3333-4444-555555555555"
+
+    def test_missing_usercache_name_uses_uuid_fallback(self):
+        conn = self._Conn()
+        advancement_sync.upsert_player(conn, self.UUID, None)
+        _uuid, insert_name, update_name = conn._cursor.params
+        self.assertEqual(insert_name, "11111111222233334444555555555555")
+        self.assertEqual(len(insert_name), 32)
+        self.assertIsNone(update_name)
+
+    def test_real_name_is_used_for_insert_and_update(self):
+        conn = self._Conn()
+        advancement_sync.upsert_player(conn, self.UUID, "RealName")
+        self.assertEqual(conn._cursor.params[1], "RealName")
+        self.assertEqual(conn._cursor.params[2], "RealName")
+
+    def test_long_name_is_capped_to_column_width(self):
+        conn = self._Conn()
+        advancement_sync.upsert_player(conn, self.UUID, "A" * 40)
+        self.assertEqual(conn._cursor.params[1], "A" * 32)
+        self.assertEqual(conn._cursor.params[2], "A" * 32)
+
+
 class ConfigTests(unittest.TestCase):
     def _write_config(
         self,
