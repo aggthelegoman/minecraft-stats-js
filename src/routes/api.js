@@ -14,6 +14,7 @@ import { isMissingTable } from '../ensureTables.js';
 import { getAllMergedUuids, getMergedUuid, MERGE_MAP_SQL } from '../playerMerges.js';
 import { CUSTOM_GROUPS } from '../customGroups.js';
 import { parseOrigin, andOriginCondition, originCondition } from '../origin.js';
+import { friendlyDbMessage } from '../errors.js';
 
 export const apiRouter = express.Router();
 
@@ -256,8 +257,10 @@ apiRouter.get('/health', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
     res.json({ ok: true });
-  } catch {
-    res.status(503).json({ ok: false, error: 'Database unavailable' });
+  } catch (err) {
+    const message = friendlyDbMessage(err);
+    console.error(`[health] Database check failed: ${message}${err?.code ? ` [${err.code}]` : ''}`);
+    res.status(503).json({ ok: false, error: message });
   }
 });
 

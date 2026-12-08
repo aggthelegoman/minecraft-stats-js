@@ -12,6 +12,7 @@ import { isFloodgatePlayer } from './bedrock.js';
 import { getFloodgatePrefix } from './settings.js';
 import { startStatsSyncScheduler } from './statsSync.js';
 import { pool } from './db.js';
+import { friendlyDbMessage, friendlyErrorMessage, isDbError, logError } from './errors.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -110,16 +111,20 @@ app.get('*', (_req, res) => {
 });
 
 // eslint-disable-next-line no-unused-vars
-app.use((err, _req, res, next) => {
+app.use((err, req, res, next) => {
   // Let Express close a partially written response instead of leaving the
   // request open with no handler.
   if (res.headersSent) return next(err);
   const status =
     Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
-  if (status >= 500) console.error('[error]', err);
-  res.status(status).json({
-    error: status >= 500 ? 'Internal server error' : err.message || 'Request failed',
-  });
+  if (status >= 500) {
+    logError(`[error] ${req.method} ${req.originalUrl}`, err);
+  }
+  const message =
+    status >= 500
+      ? (isDbError(err) ? friendlyDbMessage(err) : 'Internal server error')
+      : err.message || 'Request failed';
+  res.status(status).json({ error: message });
 });
 
 async function start() {
@@ -130,7 +135,8 @@ async function start() {
     // Not fatal when the database already has the ingestion tables. A fresh
     // deployment with a database user that cannot create tables will fail its
     // health check and should be fixed by granting CREATE on the database.
-    console.warn(`Could not create core tables (${err.code || err.message}); continuing.`);
+    console.warn(`[db] Could not create core tables: ${friendlyDbMessage(err)}`);
+    if (!isDbError(err)) console.warn(err.stack || err.message);
   }
 
   try {
@@ -138,7 +144,8 @@ async function start() {
     if (created.length) console.log(`Created app tables: ${created.join(', ')}`);
   } catch (err) {
     // Not fatal: the API degrades gracefully when these tables are absent.
-    console.warn(`Could not create app tables (${err.code || err.message}); continuing.`);
+    console.warn(`[db] Could not create app tables: ${friendlyDbMessage(err)}`);
+    if (!isDbError(err)) console.warn(err.stack || err.message);
   }
 
   // The item_class lookup table caches the block/tool/other split of the

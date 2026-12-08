@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, ROOT } from './config.js';
 import { getSetting, setSetting } from './settings.js';
+import { friendlyDbMessage, isDbError } from './errors.js';
 
 const STATS_SCRIPT = 'ingest/stats_sync.py';
 const ADVANCEMENT_SCRIPT = 'ingest/advancement_sync.py';
@@ -109,15 +110,27 @@ function pickInt(dbValue, envName, fallback, min, max) {
 
 /** Read the effective sync settings, with the source of each value. */
 export async function getStatsSyncSettings() {
-  const [worldPath, userCachePath, format, mcVersion, advancements, intervalMinutes] =
-    await Promise.all([
-      getSetting('sync_world_path', ''),
-      getSetting('sync_user_cache_path', ''),
-      getSetting('sync_format', ''),
-      getSetting('sync_mc_version', ''),
-      getSetting('sync_advancements', ''),
-      getSetting('sync_interval_minutes', ''),
-    ]);
+  let worldPath;
+  let userCachePath;
+  let format;
+  let mcVersion;
+  let advancements;
+  let intervalMinutes;
+  try {
+    [worldPath, userCachePath, format, mcVersion, advancements, intervalMinutes] =
+      await Promise.all([
+        getSetting('sync_world_path', ''),
+        getSetting('sync_user_cache_path', ''),
+        getSetting('sync_format', ''),
+        getSetting('sync_mc_version', ''),
+        getSetting('sync_advancements', ''),
+        getSetting('sync_interval_minutes', ''),
+      ]);
+  } catch (err) {
+    const problem = dbProblem(err);
+    if (problem) throw httpError(503, `Could not load sync settings from the database: ${problem}`);
+    throw err;
+  }
 
   const world = pickValue(worldPath, 'WORLD_PATH');
   const cache = pickValue(userCachePath, 'USER_CACHE_PATH');
@@ -213,8 +226,14 @@ export async function saveStatsSyncSettings(input = {}) {
     writes.push(['sync_interval_minutes', String(validateInterval(input.intervalMinutes))]);
   }
 
-  for (const [key, value] of writes) {
-    await setSetting(key, value);
+  try {
+    for (const [key, value] of writes) {
+      await setSetting(key, value);
+    }
+  } catch (err) {
+    const problem = dbProblem(err);
+    if (problem) throw httpError(503, `Could not save sync settings to the database: ${problem}`);
+    throw err;
   }
 
   await scheduleNextRun();
@@ -267,6 +286,12 @@ async function persistLastRun(runStatus) {
   ]);
 }
 
+function dbProblem(err) {
+  if (isDbError(err)) return friendlyDbMessage(err);
+  if (/^(ER_|EACCES$|ENOENT$)/.test(String(err?.code || ''))) return err.sqlMessage || err.message;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // running the scripts
 // ---------------------------------------------------------------------------
@@ -279,34 +304,48 @@ function assertRunnable(settings, scriptPath) {
     );
   }
 
-  let worldIsDir = false;
+  let worldStat;
   try {
-    worldIsDir = fs.statSync(settings.worldPath).isDirectory();
-  } catch {
-    worldIsDir = false;
-  }
-  if (!worldIsDir) {
+    worldStat = fs.statSync(settings.worldPath);
+  } catch (err) {
+    const reason = err.code === 'EACCES'
+      ? 'permission denied'
+      : err.code === 'ENOENT'
+        ? 'not found'
+        : err.code || err.message;
     throw httpError(
       400,
-      `World path not found inside this container: ${settings.worldPath}. ` +
-        'Mount the Minecraft server folder and use the path of the world inside the mount ' +
+      `World path is not accessible inside this container (${reason}): ${settings.worldPath}. ` +
+        'Mount the Minecraft server folder read-only and use the path of the world inside the mount ' +
         '(for example /server/world).'
+    );
+  }
+  if (!worldStat.isDirectory()) {
+    throw httpError(
+      400,
+      `World path is not a directory: ${settings.worldPath}. Point it at the world folder (for example /server/world).`
     );
   }
 
   if (scriptPath === STATS_SCRIPT) {
-    let hasStats = false;
+    const statsDir = path.join(settings.worldPath, 'stats');
+    let statsStat;
     try {
-      hasStats = fs.statSync(path.join(settings.worldPath, 'stats')).isDirectory();
-    } catch {
-      hasStats = false;
-    }
-    if (!hasStats) {
+      statsStat = fs.statSync(statsDir);
+    } catch (err) {
+      const reason = err.code === 'EACCES'
+        ? 'permission denied'
+        : err.code === 'ENOENT'
+          ? 'not found'
+          : err.code || err.message;
       throw httpError(
         400,
-        `No stats folder inside ${settings.worldPath}. Point the world path at the world ` +
+        `Stats folder is not accessible (${reason}): ${statsDir}. Point the world path at the world ` +
           'folder itself (…/world), not the server root.'
       );
+    }
+    if (!statsStat.isDirectory()) {
+      throw httpError(400, `Stats path exists but is not a directory: ${statsDir}.`);
     }
   }
 
@@ -512,8 +551,9 @@ async function scheduleNextRun() {
   let settings;
   try {
     settings = await getStatsSyncSettings();
-  } catch {
+  } catch (err) {
     nextRunAt = 0;
+    console.warn(`[stats-sync] Could not read sync settings; automatic sync is paused: ${err.message}`);
     return;
   }
 
@@ -554,8 +594,10 @@ export async function startStatsSyncScheduler() {
       getSetting('sync_last_trigger', ''),
     ]);
     status = { ...status, lastStatus, lastSummary, lastFinishedAt, lastTrigger };
-  } catch {
-    // No settings table yet; start with empty last-run data.
+  } catch (err) {
+    // No settings table yet, or DB unavailable; start with empty last-run data.
+    const problem = dbProblem(err);
+    if (problem) console.warn(`[stats-sync] Could not load last sync status: ${problem}`);
   }
   await scheduleNextRun();
 }
