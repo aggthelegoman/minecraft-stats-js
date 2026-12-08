@@ -58,7 +58,7 @@ services:
       - player_skins:/app/player_skins
       # Optional: mount the Minecraft server root read-only so the bundled sync
       # can read <server>/world/stats and <server>/usercache.json. Uncomment and
-      # change the host path, then run it with:
+      # change the host path, then set /server/world in /admin → Sync or run:
       #   docker compose run --rm app python3 ingest/stats_sync.py
       # - /srv/minecraft/server:/server:ro
     healthcheck:

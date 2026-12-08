@@ -23,7 +23,9 @@ services:
     volumes:
       - ${APP_DATA_DIR}/data/skins:/app/player_skins
       # Optional: mount the server root read-only so the bundled sync can read
-      # world/stats and world/advancements. Adjust the host path for your system.
+      # world/stats and world/advancements. Set /server/world in /admin → Sync
+      # (or run python3 ingest/stats_sync.py in the container). Adjust the host
+      # path for your system.
       # - /path/to/minecraft/server:/server:ro
     x-runtipi:
       internal_port: 3000

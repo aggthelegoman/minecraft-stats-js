@@ -53,6 +53,11 @@ Drop `--dry-run` to write the stats. `usercache.json` is read from `/server`,
 the parent of the world folder. Advancements use the same command with
 `ingest/advancement_sync.py`. A fresh database shows an empty site, not an error.
 
+With the same path mapping, you can also open **/admin → Sync → Stats source**,
+enter `/server/world`, and press *Dry run* or *Sync now*. The page can save the
+path, run on an interval, and show the parser log, so the console commands above
+are only needed for one-off runs or debugging.
+
 ## Updating
 
 The template pins an image tag. Change the **Repository** field to a newer

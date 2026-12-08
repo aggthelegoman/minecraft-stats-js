@@ -177,6 +177,11 @@ Replace `/srv/minecraft/server` with your server root. The container reads the
 database from the bundled `db` service automatically. Refresh the site after a
 sync; re-running is idempotent.
 
+Once the folder is mounted, you can also do this from **/admin → Sync → Stats
+source**: enter `/server/world`, then choose *Dry run* or *Sync now*. The admin
+page can also run the sync on an interval (1–10080 minutes) and shows the log.
+Blank fields fall back to the environment variables.
+
 If you prefer to run the sync from the host, copy the example config and edit
 `[paths] world_path` plus the `[mysql]` values from `.env`, then install the
 dependencies and run it:
@@ -719,7 +724,14 @@ On success the server sets a signed, HttpOnly session cookie (stateless HMAC; se
   classification, pin manual choices, and rebuild the lookup table.
 - **Player merges** — set the Floodgate username prefix, manage Java/Bedrock
   links, toggle auto-merge, inspect candidates, and unmerge accounts.
-- **Sync** — run the same head download as `npm run fetch-heads` from the
+- **Stats sync** — set the world path, format, Minecraft version hint and an
+  automatic interval, then run the bundled `ingest/stats_sync.py` on demand or
+  as a dry run. Settings live in `app_settings`; environment variables remain
+  the fallback when a field is empty. The container must already mount the
+  server folder (see [Load your stats](#4-load-your-stats)). One run at a time;
+  the log is streamed back to the page. Endpoints are under
+  `/api/admin/stats-sync` (`/run`, `/status`, `/cancel`).
+- **Player heads** — run the same head download as `npm run fetch-heads` from the
   browser. The endpoint is `POST /api/admin/heads/sync` and returns counts for
   downloaded / skipped / no-skin / failed. Only one sync can run at a time.
 
@@ -761,6 +773,21 @@ example `--limit 50` or `--format legacy --mc-version 1.8.9`. If you mount only
 the world folder itself, also set `USER_CACHE_PATH`; otherwise player names are
 not populated.
 
+**From the admin page**
+
+With the same mount in place, open **/admin → Sync → Stats source**, enter the
+world path (`/server/world` above), and press *Dry run* or *Sync now*. The form
+also sets the format, an optional version hint, whether advancements are synced
+too, and an automatic interval (1–10080 minutes, 0 = off). Saved values are
+stored in `app_settings` and win over the environment; blank fields fall back to
+`WORLD_PATH`, `MC_STATS_FORMAT`, `SYNC_INTERVAL_MINUTES`, and so on. The page
+streams the parser output and keeps the last-run summary across restarts.
+
+The admin run uses the same container and database as the site, so the mount has
+to exist before the path can be used. One sync can run at a time; there is also a
+*Cancel* button. The same `--format`/`--version` checks apply, and the parser is
+never given a shell, so the path is only ever used as a value.
+
 **From the host**
 
 ```bash
@@ -791,6 +818,18 @@ exists, otherwise (or for any value that is set) they use environment variables:
 | `MC_STATS_COMMIT_EVERY`, `MC_STATS_STORE_RAW` | Batch size and raw-JSON storage |
 | `SFTP_ENABLED`, `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_PASSWORD` | SFTP source |
 | `SFTP_REMOTE_WORLD_PATH`, `SFTP_REMOTE_ROOT_PATH`, `SFTP_WORLD_NAME` | SFTP world location |
+
+The web app reads three more variables as defaults for the **Stats source**
+section of `/admin`. Values saved there take precedence; a blank field falls back
+to these:
+
+| Variable | Meaning |
+| --- | --- |
+| `SYNC_INTERVAL_MINUTES` | Automatic sync interval (0 = off, max 10080) |
+| `SYNC_ADVANCEMENTS` | `1` also runs `advancement_sync.py` after the stats sync |
+| `SYNC_TIMEOUT_MS` | Kill a sync after this many milliseconds (default 1800000) |
+
+`PYTHON_BIN` overrides the interpreter name (`python3` by default).
 
 The `[sync]` section of `config.ini` controls the parser:
 

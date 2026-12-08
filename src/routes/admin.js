@@ -41,6 +41,13 @@ import {
 } from '../itemClass.js';
 import { listItems, classifyItems, setPinned, ITEM_FILTERS, CLASS_CHOICES } from '../itemAdmin.js';
 import { syncHeads, isHeadSyncRunning } from '../headSync.js';
+import {
+  getStatsSyncSettings,
+  saveStatsSyncSettings,
+  startStatsSync,
+  getStatsSyncStatus,
+  cancelStatsSync,
+} from '../statsSync.js';
 import { isReadOnlyStatement } from '../sqlGuard.js';
 
 export const adminRouter = express.Router();
@@ -215,6 +222,56 @@ adminRouter.post('/heads/sync', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.sqlMessage || err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// stats sync (bundled ingestion scripts)
+// ---------------------------------------------------------------------------
+
+adminRouter.get('/stats-sync', async (_req, res, next) => {
+  try {
+    res.json({
+      settings: await getStatsSyncSettings(),
+      status: getStatsSyncStatus(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/stats-sync/status', (_req, res) => {
+  res.json({ status: getStatsSyncStatus() });
+});
+
+adminRouter.post('/stats-sync', async (req, res, next) => {
+  try {
+    const settings = await saveStatsSyncSettings(req.body || {});
+    res.json({ settings, status: getStatsSyncStatus() });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+adminRouter.post('/stats-sync/run', async (req, res, next) => {
+  try {
+    const status = await startStatsSync({
+      trigger: 'manual',
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    res.status(202).json({ status });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+adminRouter.post('/stats-sync/cancel', (_req, res) => {
+  try {
+    res.json({ status: cancelStatsSync() });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 

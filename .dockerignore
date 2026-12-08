@@ -9,6 +9,7 @@ npm-debug.log*
 .env
 .env.*
 .devdb
+ingest/config.ini
 
 # Generated or local-only data
 data

@@ -30,8 +30,8 @@ services:
       - type: bind
         source: /DATA/AppData/$AppID/skins
         target: /app/player_skins
-      # Optional: mount the Minecraft server root read-only, then run the sync
-      # from the CasaOS terminal with:
+      # Optional: mount the Minecraft server root read-only so the built-in
+      # sync can read world/stats. Set /server/world in /admin → Sync, or run
       #   docker exec -it minecraft-stats python3 ingest/stats_sync.py
       # - type: bind
       #   source: /DATA/Server/minecraft

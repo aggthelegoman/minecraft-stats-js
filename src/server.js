@@ -10,6 +10,7 @@ import { initItemClass } from './itemClass.js';
 import { fetchBedrockHead, fetchJavaHead, HEAD_NAME_RE } from './skins.js';
 import { isFloodgatePlayer } from './bedrock.js';
 import { getFloodgatePrefix } from './settings.js';
+import { startStatsSyncScheduler } from './statsSync.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -144,6 +145,10 @@ async function start() {
   // `used` stats. It is rebuilt at startup and then on a timer. If it cannot
   // be created the app falls back to computing the split per query.
   await initItemClass();
+
+  // Arm the optional automatic stats sync. It only runs when an interval has
+  // been saved in the admin console (or SYNC_INTERVAL_MINUTES is set).
+  await startStatsSyncScheduler();
 
   if (config.admin.user === 'admin' && config.admin.password === 'admin') {
     console.warn(

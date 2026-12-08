@@ -661,7 +661,7 @@ function renderConsole() {
   app.replaceChildren(
     h('div', { class: 'page-head' },
       h('h1', {}, 'Admin console'),
-      h('p', {}, 'Run read-only SQL, manage saved leaderboards, review item classification, and merge Java/Bedrock players.')),
+      h('p', {}, 'Run read-only SQL, manage saved leaderboards, review item classification, merge Java/Bedrock players, and sync world stats or player heads.')),
     h('div', { class: 'card' }, tabs),
     view
   );
@@ -708,7 +708,219 @@ function renderSyncView(container) {
   missingBtn.addEventListener('click', () => runSync(false, missingBtn));
   forceBtn.addEventListener('click', () => runSync(true, forceBtn));
 
+  // -- stats source ---------------------------------------------------------
+
+  const worldI = h('input', {
+    type: 'text', maxlength: '255', placeholder: '/server/world',
+    autocomplete: 'off', spellcheck: 'false',
+  });
+  const cacheI = h('input', {
+    type: 'text', maxlength: '255', placeholder: 'defaults to the folder above the world',
+    autocomplete: 'off', spellcheck: 'false',
+  });
+  const formatSel = h('select', {},
+    h('option', { value: 'auto' }, 'Auto-detect per file (recommended)'),
+    h('option', { value: 'modern' }, 'Modern (1.13+)'),
+    h('option', { value: 'legacy' }, 'Legacy (1.8–1.12)'));
+  const versionI = h('input', {
+    type: 'text', maxlength: '16', placeholder: 'optional, e.g. 1.8.9',
+    autocomplete: 'off', spellcheck: 'false',
+  });
+  const autoChk = h('input', { type: 'checkbox' });
+  const intervalI = h('input', {
+    type: 'number', min: '0', max: '10080', step: '1', value: '60',
+    style: 'max-width:8rem',
+  });
+  const advChk = h('input', { type: 'checkbox' });
+  const saveBtn = h('button', { class: 'btn primary', type: 'button' }, 'Save settings');
+  const runBtn = h('button', { class: 'btn', type: 'button' }, 'Sync now');
+  const dryBtn = h('button', { class: 'btn', type: 'button' }, 'Dry run');
+  const cancelBtn = h('button', { class: 'btn danger', type: 'button' }, 'Cancel');
+  const statsMsg = h('div', { class: 'hint' });
+  const statsStatusEl = h('p', { class: 'hint', style: 'margin:0.5rem 0' });
+  const logEl = h('pre', { class: 'sync-log', hidden: true });
+
+  intervalI.disabled = true;
+  autoChk.addEventListener('change', () => {
+    intervalI.disabled = !autoChk.checked;
+    if (autoChk.checked && (!intervalI.value || Number(intervalI.value) <= 0)) {
+      intervalI.value = '60';
+    }
+  });
+
+  function showStatsMessage(msg, isError) {
+    statsMsg.textContent = msg || '';
+    statsMsg.className = isError ? 'error' : 'hint';
+  }
+
+  function applySettings(s) {
+    worldI.value = s.worldPath || '';
+    cacheI.value = s.userCachePath || '';
+    formatSel.value = s.format || 'auto';
+    versionI.value = s.mcVersion || '';
+    autoChk.checked = Number(s.intervalMinutes) > 0;
+    intervalI.disabled = !autoChk.checked;
+    intervalI.value = String(Number(s.intervalMinutes) > 0 ? s.intervalMinutes : 60);
+    advChk.checked = Boolean(s.advancements);
+
+    const notes = [];
+    if (s.worldPathSource === 'env') notes.push('World path is coming from WORLD_PATH.');
+    if (s.formatSource === 'env') notes.push('Format is coming from MC_STATS_FORMAT.');
+    if (s.intervalMinutesSource === 'env') notes.push('Interval is coming from SYNC_INTERVAL_MINUTES.');
+    if (!s.scripts?.stats) notes.push('The stats script is missing from this image.');
+    statsMsg.textContent = notes.join(' ');
+    statsMsg.className = notes.some((n) => n.startsWith('The stats')) ? 'error' : 'hint';
+  }
+
+  function setBusy(running) {
+    runBtn.disabled = running;
+    dryBtn.disabled = running;
+    saveBtn.disabled = running;
+    cancelBtn.disabled = !running;
+  }
+
+  function formatWhen(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  }
+
+  function renderStatus(s) {
+    setBusy(Boolean(s.running));
+
+    let text;
+    if (s.running) {
+      text = `Running (${s.trigger || 'manual'}${s.dryRun ? ', dry run' : ''}) — started ${formatWhen(s.startedAt)}.`;
+    } else if (s.finishedAt || s.lastStatus) {
+      const label = s.lastStatus === 'success'
+        ? 'Last sync succeeded'
+        : s.lastStatus === 'cancelled'
+          ? 'Last sync was cancelled'
+          : s.lastStatus === 'error'
+            ? 'Last sync failed'
+            : 'Last sync';
+      text = `${label}${s.lastTrigger ? ` (${s.lastTrigger})` : ''} — finished ${formatWhen(s.finishedAt || s.lastFinishedAt)}` +
+        (s.exitCode !== null && s.exitCode !== undefined && s.exitCode !== '' ? ` · exit code ${s.exitCode}` : '') +
+        (s.summary ? ` · ${s.summary}` : '');
+    } else {
+      text = 'No stats sync has run yet.';
+    }
+    if (s.nextRunAt) text += ` Next automatic run: ${formatWhen(s.nextRunAt)}.`;
+    statsStatusEl.textContent = text;
+    statsStatusEl.className = s.lastStatus === 'error' && !s.running ? 'error' : 'hint';
+
+    const lines = Array.isArray(s.log) ? s.log : [];
+    logEl.hidden = lines.length === 0;
+    logEl.textContent = lines.join('\n');
+    if (s.running && lines.length) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  async function loadStats() {
+    try {
+      const data = await api('/stats-sync');
+      applySettings(data.settings);
+      renderStatus(data.status);
+    } catch (err) {
+      showStatsMessage(`Could not load sync settings: ${err.message}`, true);
+    }
+  }
+
+  saveBtn.addEventListener('click', async () => {
+    showStatsMessage('');
+    let minutes = autoChk.checked ? parseInt(intervalI.value, 10) : 0;
+    if (autoChk.checked && (!Number.isFinite(minutes) || minutes <= 0)) minutes = 60;
+    saveBtn.disabled = true;
+    try {
+      const data = await api('/stats-sync', {
+        method: 'POST',
+        body: {
+          worldPath: worldI.value,
+          userCachePath: cacheI.value,
+          format: formatSel.value,
+          mcVersion: versionI.value,
+          advancements: advChk.checked,
+          intervalMinutes: minutes,
+        },
+      });
+      applySettings(data.settings);
+      renderStatus(data.status);
+      showStatsMessage('Saved.');
+    } catch (err) {
+      showStatsMessage(err.message, true);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  async function startRun(dryRun) {
+    showStatsMessage('');
+    runBtn.disabled = true;
+    dryBtn.disabled = true;
+    try {
+      const data = await api('/stats-sync/run', { method: 'POST', body: { dryRun } });
+      renderStatus(data.status);
+    } catch (err) {
+      showStatsMessage(err.message, true);
+      setBusy(false);
+    }
+  }
+
+  runBtn.addEventListener('click', () => startRun(false));
+  dryBtn.addEventListener('click', () => startRun(true));
+
+  cancelBtn.addEventListener('click', async () => {
+    showStatsMessage('');
+    try {
+      const data = await api('/stats-sync/cancel', { method: 'POST' });
+      renderStatus(data.status);
+    } catch (err) {
+      showStatsMessage(err.message, true);
+    }
+  });
+
+  const poll = setInterval(async () => {
+    if (!container.isConnected) return; // tab is not showing
+    try {
+      const data = await api('/stats-sync/status');
+      renderStatus(data.status);
+    } catch {
+      // A transient error is not worth interrupting the log view.
+    }
+  }, 2500);
+
+  // Stop polling when the page goes away (logout or navigation).
+  window.addEventListener('beforeunload', () => clearInterval(poll));
+
+  const field = (label, input) => h('div', { class: 'field' }, h('label', {}, label), input);
+
   container.replaceChildren(
+    h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h2', {}, 'Stats source'),
+        h('div', { class: 'card-sub' }, 'Run the bundled stats parser on demand or on a schedule')
+      ),
+      h('div', { class: 'card-body' },
+        h('p', {}, 'Reads ', h('code', {}, 'world/stats/<uuid>.json'), ' and writes the same tables the site uses. ',
+          'The parser understands both the legacy (1.8–1.12) and modern (1.13+) formats and detects the format per file.'),
+        h('p', { class: 'hint' }, 'The container must already mount your Minecraft server folder. Set the world path to the folder that ',
+          'contains ', h('code', {}, 'stats/'), ' — usually ', h('code', {}, '/server/world'), '.'),
+        h('div', { class: 'admin-grid' },
+          field('World path', worldI),
+          field('usercache.json (optional)', cacheI),
+          field('Format', formatSel),
+          field('Minecraft version hint (optional)', versionI)),
+        h('div', { class: 'admin-actions', style: 'margin-top:0.85rem;flex-wrap:wrap' },
+          h('label', { class: 'check' }, autoChk, ' Sync automatically every'),
+          intervalI,
+          h('span', { class: 'muted' }, 'minutes'),
+          h('label', { class: 'check' }, advChk, ' Also sync advancements')),
+        h('div', { class: 'admin-actions', style: 'margin-top:0.85rem' }, saveBtn, runBtn, dryBtn, cancelBtn),
+        statsMsg,
+        statsStatusEl,
+        logEl,
+        h('p', { class: 'hint' }, 'Environment variables (WORLD_PATH, MC_STATS_FORMAT, SYNC_INTERVAL_MINUTES, …) ',
+          'remain the default when a field is left empty. Saved values win. The same database settings are inherited by the parser.'))
+    ),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', {}, 'Player Head Sync'),
@@ -726,6 +938,9 @@ function renderSyncView(container) {
       )
     )
   );
+
+  setBusy(false);
+  loadStats();
 }
 
 function renderSqlView(container) {
