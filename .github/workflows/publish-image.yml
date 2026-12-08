@@ -89,23 +89,48 @@ jobs:
           done <<< "${{ steps.meta.outputs.tags }}"
 
       # Keep the Docker Hub Overview in sync with deploy/dockerhub/overview.md.
-      # Uses the same repository secrets as the image mirror above.
+      # Docker Hub only allows description updates from a token with the
+      # "Read, Write, & Delete" (admin) scope. Use a dedicated
+      # DOCKERHUB_DESCRIPTION_TOKEN if provided, otherwise try DOCKERHUB_TOKEN.
+      # A 403 from the description API is logged as a warning so it cannot fail
+      # an otherwise successful image publish.
       - name: Update Docker Hub overview
         if: ${{ env.DOCKERHUB_USERNAME != '' }}
         shell: bash
+        env:
+          DOCKERHUB_DESCRIPTION_TOKEN: ${{ secrets.DOCKERHUB_DESCRIPTION_TOKEN }}
         run: |
           set -euo pipefail
-          token="$(
-            curl -fsS \
-              -H 'Content-Type: application/json' \
-              -d "{\"username\":\"${DOCKERHUB_USERNAME}\",\"password\":\"${DOCKERHUB_TOKEN}\"}" \
-              https://hub.docker.com/v2/users/login |
-            jq -r '.token'
-          )"
+
+          if [ -n "${DOCKERHUB_DESCRIPTION_TOKEN:-}" ]; then
+            api_password="$DOCKERHUB_DESCRIPTION_TOKEN"
+            token_source="DOCKERHUB_DESCRIPTION_TOKEN"
+          else
+            api_password="$DOCKERHUB_TOKEN"
+            token_source="DOCKERHUB_TOKEN"
+          fi
+
+          login_code="$(curl -sS -o /tmp/dockerhub-login.json -w '%{http_code}' \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"${DOCKERHUB_USERNAME}\",\"password\":\"${api_password}\"}" \
+            https://hub.docker.com/v2/users/login || true)"
+          if [ "$login_code" != "200" ]; then
+            echo "::warning::Docker Hub overview not updated: login returned HTTP ${login_code} using ${token_source}."
+            cat /tmp/dockerhub-login.json 2>/dev/null || true
+            exit 0
+          fi
+          token="$(jq -r '.token' /tmp/dockerhub-login.json)"
+
           jq -Rs '{full_description: .}' deploy/dockerhub/overview.md > /tmp/dockerhub-description.json
-          curl -fsS -X PATCH \
+          patch_code="$(curl -sS -o /tmp/dockerhub-response.json -w '%{http_code}' \
+            -X PATCH \
             -H "Authorization: JWT ${token}" \
             -H 'Content-Type: application/json' \
             --data @/tmp/dockerhub-description.json \
-            "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/minecraft-stats-js/" > /dev/null
+            "https://hub.docker.com/v2/repositories/${DOCKERHUB_USERNAME}/minecraft-stats-js/" || true)"
+          if [ "$patch_code" != "200" ]; then
+            echo "::warning::Docker Hub overview not updated (HTTP ${patch_code}) using ${token_source}. Use a PAT with Read, Write, & Delete scope."
+            cat /tmp/dockerhub-response.json 2>/dev/null || true
+            exit 0
+          fi
           echo "Updated Docker Hub overview for ${DOCKERHUB_USERNAME}/minecraft-stats-js"

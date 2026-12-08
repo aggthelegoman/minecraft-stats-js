@@ -69,13 +69,19 @@ Compose file. The repository therefore ships:
 - `docker-compose.hub.yml` — a pull-only Compose stack (web app + MariaDB) that
   uses the published image instead of building from source.
 - `deploy/dockerhub/overview.md` — the Docker Hub description: quick start, the
-  full Compose template, and a table of every supported environment variable.
+  full Compose template, and a table of the main web app and database
+  environment variables.
 
 The **Update Docker Hub overview** step in
 `.github/workflows/publish-image.yml` PATCHes the repository description from
-`deploy/dockerhub/overview.md` on every publish, using the same
-`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets as the mirror. Edit the
-Markdown file and push to `main` (or re-run the workflow) to update the Hub page.
+`deploy/dockerhub/overview.md` on every publish. Docker Hub only accepts
+description updates from a PAT with the **Read, Write, & Delete** (admin) scope;
+a token with only **Read & Write** still pushes images but gets HTTP `403` from
+the description API. The step therefore tries the optional
+**`DOCKERHUB_DESCRIPTION_TOKEN`** secret first and falls back to
+`DOCKERHUB_TOKEN`. A rejected update is logged as a workflow warning and does
+not fail the image publish. Either give `DOCKERHUB_TOKEN` the wider scope or add
+an admin-scoped `DOCKERHUB_DESCRIPTION_TOKEN` secret, then re-run the workflow.
 
 ### Why not linuxserver.io
 

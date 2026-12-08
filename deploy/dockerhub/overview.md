@@ -141,6 +141,8 @@ Values in `.env` are read by Docker Compose for both containers. `DB_PASSWORD`,
 | `DB_USER` | `minecraft_user` | No | Database user created for the app. |
 | `DB_PASSWORD` | `change_me` | **Yes** | Password for `DB_USER`. Must match for the app and the bundled MariaDB. |
 | `DB_ROOT_PASSWORD` | `change_root_me` | **Yes** | MariaDB root password. Used only by the bundled database container. |
+| `DB_HOST` | `db` | No | Database hostname. Fixed to the bundled `db` service in this template; change it only if you replace that service with an external database. |
+| `DB_PORT` | `3306` | No | Internal database port. Keep `3306` for the bundled service. |
 | `ADMIN_USER` | `admin` | No | Username for the `/admin` page. |
 | `ADMIN_PASSWORD` | `change_me_admin` | **Yes** | Password for the `/admin` page. |
 | `SESSION_SECRET` | `long-random-string` | No | Signing key for admin session cookies. If unset, it is derived from the admin credentials. |
@@ -162,7 +164,8 @@ Values in `.env` are read by Docker Compose for both containers. `DB_PASSWORD`,
 `DB_HOST` and `DB_PORT` are fixed to `db` and `3306` in this Compose file
 because they point at the bundled database. The `/admin` page can also set the
 world path, sync interval, advancements and format; values saved there take
-precedence over the environment defaults above.
+precedence over the environment defaults above. Advanced ingestion and SFTP
+settings are documented in the GitHub README.
 
 ## Player names
 
