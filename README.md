@@ -154,10 +154,13 @@ show `healthy`.
 
 ### 4. Load your stats
 
-The database starts empty. The web image bundles the ingestion scripts, so the
-easiest path is to mount your server folder read-only and run the sync in a
-one-off container. Use the folder that contains `world/` (and `usercache.json`),
-not `world/stats`:
+The database starts empty. The web image bundles the ingestion scripts. The
+Compose file mounts your Minecraft server root into the app container at
+`/server` as **read-only** (so it can read stats but cannot modify your server).
+
+Set `SERVER_DIR` in `.env` to the folder that contains `world/` and
+`usercache.json` (not `world/stats`), or place/copy the server files into
+`./server` in this project:
 
 ```bash
 docker compose run --rm \

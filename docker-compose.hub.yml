@@ -51,10 +51,10 @@ services:
       - "${PORT:-3000}:3000"
     volumes:
       - player_skins:/app/player_skins
-      # Optional: mount the Minecraft server root (the folder containing both
-      # world/ and usercache.json). Uncomment and change the host path.
-      # Keep WORLD_PATH pointing at the world inside this mount.
-      # - /srv/minecraft/server:/server:ro
+      # Minecraft server root (must contain world/ and usercache.json).
+      # Mounted read-only so the app can sync stats without modifying server files.
+      # Set SERVER_DIR in .env to your actual server path.
+      - ${SERVER_DIR:-./server}:/server:ro
     healthcheck:
       test:
         - CMD

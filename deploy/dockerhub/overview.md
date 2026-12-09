@@ -43,6 +43,7 @@ SITE_TITLE=My Minecraft Server
 # PORT=3000
 # DB_NAME=minecraft_stats
 # DB_USER=minecraft_user
+# SERVER_DIR=./server
 # WORLD_PATH=/server/world
 # USER_CACHE_PATH=/server/usercache.json
 # SYNC_INTERVAL_MINUTES=0
@@ -109,9 +110,9 @@ services:
       - "${PORT:-3000}:3000"
     volumes:
       - player_skins:/app/player_skins
-      # Optional: mount the Minecraft server root (contains world/ and
-      # usercache.json). Uncomment and change the host path.
-      # - /srv/minecraft/server:/server:ro
+      # Minecraft server root (must contain world/ and usercache.json).
+      # Mounted read-only; set SERVER_DIR to your actual server path.
+      - ${SERVER_DIR:-./server}:/server:ro
     healthcheck:
       test:
         - CMD

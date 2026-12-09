@@ -17,6 +17,10 @@ sample-data/
 # Player skin/head images pulled locally (generated content)
 player_skins/
 
+# Local Minecraft server mount point (keep only the placeholder)
+server/*
+!server/.gitkeep
+
 # Logs and OS cruft
 *.log
 npm-debug.log*
