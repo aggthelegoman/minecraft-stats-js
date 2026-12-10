@@ -112,15 +112,19 @@ function pickInt(dbValue, envName, fallback, min, max) {
 export async function getStatsSyncSettings() {
   let worldPath;
   let userCachePath;
+  let statsPath;
+  let advancementsPath;
   let format;
   let mcVersion;
   let advancements;
   let intervalMinutes;
   try {
-    [worldPath, userCachePath, format, mcVersion, advancements, intervalMinutes] =
+    [worldPath, userCachePath, statsPath, advancementsPath, format, mcVersion, advancements, intervalMinutes] =
       await Promise.all([
         getSetting('sync_world_path', ''),
         getSetting('sync_user_cache_path', ''),
+        getSetting('sync_stats_path', ''),
+        getSetting('sync_advancements_path', ''),
         getSetting('sync_format', ''),
         getSetting('sync_mc_version', ''),
         getSetting('sync_advancements', ''),
@@ -134,6 +138,8 @@ export async function getStatsSyncSettings() {
 
   const world = pickValue(worldPath, 'WORLD_PATH');
   const cache = pickValue(userCachePath, 'USER_CACHE_PATH');
+  const stats = pickValue(statsPath, 'STATS_PATH');
+  const advPath = pickValue(advancementsPath, 'ADVANCEMENTS_PATH');
   const fmt = pickValue(format, 'MC_STATS_FORMAT');
   const version = pickValue(mcVersion, 'MC_VERSION');
   const adv = pickBool(advancements, 'SYNC_ADVANCEMENTS', false);
@@ -144,6 +150,10 @@ export async function getStatsSyncSettings() {
     worldPathSource: world.source,
     userCachePath: cache.value,
     userCachePathSource: cache.source,
+    statsPath: stats.value,
+    statsPathSource: stats.source,
+    advancementsPath: advPath.value,
+    advancementsPathSource: advPath.source,
     format: normalizeFormat(fmt.value),
     formatSource: fmt.source,
     mcVersion: version.value,
@@ -211,6 +221,15 @@ export async function saveStatsSyncSettings(input = {}) {
     writes.push([
       'sync_user_cache_path',
       validatePath('usercache path', input.userCachePath),
+    ]);
+  }
+  if (Object.hasOwn(input, 'statsPath')) {
+    writes.push(['sync_stats_path', validatePath('Stats folder path', input.statsPath)]);
+  }
+  if (Object.hasOwn(input, 'advancementsPath')) {
+    writes.push([
+      'sync_advancements_path',
+      validatePath('Advancements folder path', input.advancementsPath),
     ]);
   }
   if (Object.hasOwn(input, 'format')) {
@@ -328,7 +347,7 @@ function assertRunnable(settings, scriptPath) {
   }
 
   if (scriptPath === STATS_SCRIPT) {
-    const statsDir = path.join(settings.worldPath, 'stats');
+    const statsDir = settings.statsPath || path.join(settings.worldPath, 'stats');
     let statsStat;
     try {
       statsStat = fs.statSync(statsDir);
@@ -340,12 +359,32 @@ function assertRunnable(settings, scriptPath) {
           : err.code || err.message;
       throw httpError(
         400,
-        `Stats folder is not accessible (${reason}): ${statsDir}. Point the world path at the world ` +
-          'folder itself (…/world), not the server root.'
+        `Stats folder is not accessible (${reason}): ${statsDir}. Set the stats folder path to the folder that contains the <uuid>.json stats files.`
       );
     }
     if (!statsStat.isDirectory()) {
       throw httpError(400, `Stats path exists but is not a directory: ${statsDir}.`);
+    }
+  }
+
+  if (scriptPath === ADVANCEMENT_SCRIPT) {
+    const advDir = settings.advancementsPath || path.join(settings.worldPath, 'advancements');
+    let advStat;
+    try {
+      advStat = fs.statSync(advDir);
+    } catch (err) {
+      const reason = err.code === 'EACCES'
+        ? 'permission denied'
+        : err.code === 'ENOENT'
+          ? 'not found'
+          : err.code || err.message;
+      throw httpError(
+        400,
+        `Advancements folder is not accessible (${reason}): ${advDir}. Set the advancements folder path to the folder that contains the <uuid>.json advancement files.`
+      );
+    }
+    if (!advStat.isDirectory()) {
+      throw httpError(400, `Advancements path exists but is not a directory: ${advDir}.`);
     }
   }
 
@@ -370,6 +409,12 @@ function childEnv(settings) {
 
   if (settings.userCachePath) env.USER_CACHE_PATH = settings.userCachePath;
   else delete env.USER_CACHE_PATH;
+
+  if (settings.statsPath) env.STATS_PATH = settings.statsPath;
+  else delete env.STATS_PATH;
+
+  if (settings.advancementsPath) env.ADVANCEMENTS_PATH = settings.advancementsPath;
+  else delete env.ADVANCEMENTS_PATH;
 
   if (settings.mcVersion) env.MC_VERSION = settings.mcVersion;
   else delete env.MC_VERSION;

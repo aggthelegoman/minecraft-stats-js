@@ -156,6 +156,13 @@ def load_config(path: pathlib.Path) -> Dict[str, Any]:
         else world_path.parent / "usercache.json"
     )
 
+    stats_dir_value = _env_or_section("STATS_PATH", paths, "stats_path")
+    stats_dir_path = (
+        pathlib.Path(stats_dir_value).expanduser()
+        if stats_dir_value
+        else world_path / "stats"
+    )
+
     fmt = _env_or_section("MC_STATS_FORMAT", sync_section, "format", "auto").lower()
     if fmt not in FORMAT_CHOICES:
         raise ValueError(f"Invalid stats format '{fmt}'; expected one of {', '.join(FORMAT_CHOICES)}")
@@ -173,7 +180,7 @@ def load_config(path: pathlib.Path) -> Dict[str, Any]:
     return {
         "config_path": path,
         "world_path": world_path,
-        "stats_dir": world_path / "stats",
+        "stats_dir": stats_dir_path,
         "usercache_path": usercache_path,
         "temp_dir": temp_dir_path,
         "format": fmt,

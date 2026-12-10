@@ -718,6 +718,14 @@ function renderSyncView(container) {
     type: 'text', maxlength: '255', placeholder: 'defaults to the folder above the world',
     autocomplete: 'off', spellcheck: 'false',
   });
+  const statsI = h('input', {
+    type: 'text', maxlength: '255', placeholder: '(default: <world>/stats)',
+    autocomplete: 'off', spellcheck: 'false',
+  });
+  const advPathI = h('input', {
+    type: 'text', maxlength: '255', placeholder: '(default: <world>/advancements)',
+    autocomplete: 'off', spellcheck: 'false',
+  });
   const formatSel = h('select', {},
     h('option', { value: 'auto' }, 'Auto-detect per file (recommended)'),
     h('option', { value: 'modern' }, 'Modern (1.13+)'),
@@ -756,6 +764,8 @@ function renderSyncView(container) {
   function applySettings(s) {
     worldI.value = s.worldPath || '';
     cacheI.value = s.userCachePath || '';
+    statsI.value = s.statsPath || '';
+    advPathI.value = s.advancementsPath || '';
     formatSel.value = s.format || 'auto';
     versionI.value = s.mcVersion || '';
     autoChk.checked = Number(s.intervalMinutes) > 0;
@@ -765,6 +775,8 @@ function renderSyncView(container) {
 
     const notes = [];
     if (s.worldPathSource === 'env') notes.push('World path is coming from WORLD_PATH.');
+    if (s.statsPathSource === 'env') notes.push('Stats folder is coming from STATS_PATH.');
+    if (s.advancementsPathSource === 'env') notes.push('Advancements folder is coming from ADVANCEMENTS_PATH.');
     if (s.formatSource === 'env') notes.push('Format is coming from MC_STATS_FORMAT.');
     if (s.intervalMinutesSource === 'env') notes.push('Interval is coming from SYNC_INTERVAL_MINUTES.');
     if (!s.scripts?.stats) notes.push('The stats script is missing from this image.');
@@ -836,6 +848,8 @@ function renderSyncView(container) {
         body: {
           worldPath: worldI.value,
           userCachePath: cacheI.value,
+          statsPath: statsI.value,
+          advancementsPath: advPathI.value,
           format: formatSel.value,
           mcVersion: versionI.value,
           advancements: advChk.checked,
@@ -902,11 +916,13 @@ function renderSyncView(container) {
       h('div', { class: 'card-body' },
         h('p', {}, 'Reads ', h('code', {}, 'world/stats/<uuid>.json'), ' and writes the same tables the site uses. ',
           'The parser understands both the legacy (1.8–1.12) and modern (1.13+) formats and detects the format per file.'),
-        h('p', { class: 'hint' }, 'The container must already mount your Minecraft server folder. Set the world path to the folder that ',
-          'contains ', h('code', {}, 'stats/'), ' — usually ', h('code', {}, '/server/world'), '.'),
+        h('p', { class: 'hint' }, 'The container must already mount your Minecraft server folder. Set the world path to the world folder (usually ', h('code', {}, '/server/world'), '). ',
+          'If your stats/advancements are in a non-standard location, set the stats/advancements folder paths explicitly (for example ', h('code', {}, '/server/world/players/stats'), ').'),
         h('div', { class: 'admin-grid' },
           field('World path', worldI),
           field('usercache.json (optional)', cacheI),
+          field('Stats folder (optional)', statsI),
+          field('Advancements folder (optional)', advPathI),
           field('Format', formatSel),
           field('Minecraft version hint (optional)', versionI)),
         h('div', { class: 'admin-actions', style: 'margin-top:0.85rem;flex-wrap:wrap' },

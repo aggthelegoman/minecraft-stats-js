@@ -127,6 +127,13 @@ def load_config(path: pathlib.Path) -> dict:
         else world_path.parent / "usercache.json"
     )
 
+    advancements_dir_value = _env_or_section("ADVANCEMENTS_PATH", paths, "advancements_path")
+    advancements_dir_path = (
+        pathlib.Path(advancements_dir_value).expanduser()
+        if advancements_dir_value
+        else world_path / "advancements"
+    )
+
     classification_value = _env_or_section(
         "MC_STATS_CLASSIFICATION",
         classification_section,
@@ -136,7 +143,7 @@ def load_config(path: pathlib.Path) -> dict:
 
     return {
         "world_path": world_path,
-        "advancements_dir": world_path / "advancements",
+        "advancements_dir": advancements_dir_path,
         "usercache_path": usercache_path,
         "temp_dir": temp_dir_path,
         "classification_path": _resolve_classification(classification_value, path),
