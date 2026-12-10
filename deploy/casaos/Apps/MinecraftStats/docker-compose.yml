@@ -26,17 +26,18 @@ services:
       FETCH_HEADS_ON_DEMAND: "1"
       # Used by the bundled stats/advancement sync scripts.
       WORLD_PATH: /server/world
+      USER_CACHE_PATH: /server/usercache.json
     volumes:
       - type: bind
         source: /DATA/AppData/$AppID/skins
         target: /app/player_skins
-      # Optional: mount the Minecraft server root read-only so the built-in
-      # sync can read world/stats. Set /server/world in /admin → Sync, or run
-      #   docker exec -it minecraft-stats python3 ingest/stats_sync.py
-      # - type: bind
-      #   source: /DATA/Server/minecraft
-      #   target: /server
-      #   read_only: true
+      # Read-only Minecraft server root. CHANGE the source to the folder that
+      # contains both world/ and usercache.json, not the world folder itself.
+      # Keep WORLD_PATH=/server/world.
+      - type: bind
+        source: /DATA/Server/minecraft
+        target: /server
+        read_only: true
     networks:
       - minecraft-stats-net
     x-casaos:
@@ -67,6 +68,9 @@ services:
         - container: /app/player_skins
           description:
             en_US: Cached player head images. Safe to delete.
+        - container: /server
+          description:
+            en_US: Read-only Minecraft server root. Must contain both world/ and usercache.json.
 
   minecraft-stats-db:
     container_name: minecraft-stats-db
@@ -110,9 +114,8 @@ x-casaos:
       used by 1.13 and newer.
 
       A MariaDB database is bundled. On first start the app creates its tables
-      automatically. Use the Python ingestion scripts from the project README
-      to copy the server's world/stats and world/advancements folders into the
-      database.
+      automatically. Mount the server root read-only and run the sync from
+      /admin to import world/stats, world/advancements and usercache.json.
   developer: aggthelegoman
   icon: https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/assets/icon.png
   thumbnail: https://raw.githubusercontent.com/aggthelegoman/minecraft-stats-js/main/deploy/assets/thumbnail.png
@@ -127,6 +130,11 @@ x-casaos:
         session secret before first start. The bundled database only reads its
         passwords when its data folder is first created; changing them later
         requires changing them inside MariaDB as well.
+
+        To import stats and player names, point the /server mount at your
+        Minecraft server root (the folder that contains both world/ and
+        usercache.json). Then open /admin, set the world path to
+        /server/world, and run Sync now.
   title:
     en_US: Minecraft Stats
   index: /
