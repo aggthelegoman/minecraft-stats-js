@@ -1019,6 +1019,10 @@ visible because a player has touched them.
 - ** plugin or fabric mod: ** have the option for the minecraft server to connect to the app via something that runs inside of the server jar, to provide for easier installation that won't require telling docker where the server folder is (should especially be useful if app can not run on the same server as the minecraft server). A mod could also potentially expand what data is able to be shown. I do not plan to make the entire app run inside a server mod/plugin at the moment but I could be persuaded if demand is sufficient
 - ** better mobile experience: **  site looks awful on mobile screens right now, I will try to make the design more responsive. If I can find an inexpensive way to publish a client app to Apple/Android app stores I will.
 - ** better auto classification of items: ** vanilla minecraft statistics put everything in the "used" table inside the database, and there is no way to sort between blocks and tools. Right now the app checks for entries in the "used" table to see if they exist in the "broken" or "mined" tables to determine if they are blocks or tools
+- ** multi-server support: ** currently this only supports a single server, and I am considering adding multi-server support so that if you have both a creative and survival server for example, you can see the combined statistics across both
+- ** more site themes: ** the current theme looks a little slopcoded and not very minecrafty, so I hope to add some more themes to choose from eventually
+- ** more icons: ** have items display their in game texture on leaderboards, and create icons for different server leaderboards
+- ** more leaderboards: ** I have ideas for more leaderboards that I have yet to implement. And I also want to make some more complex leaderboards that may not be trackable with the vanilla statistics this app uses, such as how many times one player has been killed by another player.
 ---
 
 ## License
