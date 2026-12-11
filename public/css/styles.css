@@ -8,7 +8,7 @@
   --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --accent: #3ba55d;          /* Minecraft-ish green */
-  --accent-strong: #2f8a4c;
+  --accent-strong: #267341;
   --danger: #c0392b;
   --info: #2f6fb0;
   --info-strong: #23558a;
@@ -118,7 +118,7 @@ a:hover { text-decoration: underline; }
   font-size: 0.92rem;
 }
 .nav a:hover { background: var(--bg-subtle); color: var(--text); text-decoration: none; }
-.nav a.active { background: var(--accent); color: #fff; }
+.nav a.active { background: #267341; color: #fff; }
 
 .search { margin-left: auto; }
 .search input {
@@ -221,6 +221,7 @@ a:hover { text-decoration: underline; }
   color: var(--text);
 }
 .leaderboard-card:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-1px); }
+.leaderboard-card h2,
 .leaderboard-card h3 { margin: 0 0 6px; font-size: 1rem; }
 .leaderboard-card p { margin: 0; color: var(--text-muted); font-size: 0.88rem; }
 
@@ -256,7 +257,7 @@ table.data thead th {
 table.data thead th.sortable { cursor: pointer; }
 table.data thead th.sortable:hover { color: var(--text); }
 table.data thead th .arrow { margin-left: 6px; opacity: 0.9; }
-table.data thead th.sorted { color: var(--accent-strong); }
+table.data thead th.sorted { color: #267341; }
 
 table.data th.num, table.data td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.data tbody tr:nth-child(even) { background: var(--row-alt); }
@@ -320,7 +321,7 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
   font-size: 0.88rem;
 }
 .tabs button:hover { background: var(--bg-subtle); color: var(--text); }
-.tabs button.active { background: var(--accent); color: #fff; }
+.tabs button.active { background: #267341; color: #fff; }
 
 .stat-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .stat {

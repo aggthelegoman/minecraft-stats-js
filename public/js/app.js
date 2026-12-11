@@ -203,7 +203,7 @@ async function renderLeaderboardIndex(app) {
     h('div', { class: 'leaderboard-list' },
       state.leaderboards.map((lb) =>
         h('a', { class: 'leaderboard-card', href: `#/leaderboards/${lb.id}` },
-          h('h3', {}, lb.title, lb.custom ? h('span', { class: 'badge' }, 'custom') : null),
+          h('h2', { class: 'leaderboard-card-title' }, lb.title, lb.custom ? h('span', { class: 'badge' }, 'custom') : null),
           h('p', {}, lb.description || '')
         )
       )
