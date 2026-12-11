@@ -22,6 +22,41 @@ including `player_advancements` (a flattened copy of
 - Frontend: vanilla JavaScript, no framework, no build step
 - Data: your existing MariaDB database
 
+## Table of contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Quick start (Docker Compose)](#quick-start-docker-compose)
+  - [1. Get the code](#1-get-the-code)
+  - [2. Configure](#2-configure)
+  - [3. Start the stack](#3-start-the-stack)
+  - [4. Load your stats](#4-load-your-stats)
+  - [5. Everyday commands](#5-everyday-commands)
+- [Configuration](#configuration)
+  - [`.env`](#env)
+  - [Player heads](#player-heads)
+- [Docker details](#docker-details)
+  - [What the stack contains](#what-the-stack-contains)
+  - [Using an existing database](#using-an-existing-database)
+  - [Backups and restores](#backups-and-restores)
+  - [Running the web image without Compose](#running-the-web-image-without-compose)
+  - [Prebuilt images and app stores](#prebuilt-images-and-app-stores)
+- [Running without Docker](#running-without-docker)
+  - [Local development with sample data](#local-development-with-sample-data)
+- [Database](#database)
+  - [Player merges](#player-merges)
+- [Advancement classification](#advancement-classification)
+- [Splitting the `used` category](#splitting-the-used-category)
+  - [The `item_class` lookup table](#the-item_class-lookup-table)
+- [Scripts](#scripts)
+- [Admin page](#admin-page)
+  - [Ingesting stats](#ingesting-stats)
+  - [Ingesting advancements](#ingesting-advancements)
+- [Bugs fixed from the original Streamlit version](#bugs-fixed-from-the-original-streamlit-version)
+- [Roadmap](#roadmap)
+- [License](#license)
+- [AI Disclosure](#ai-disclosure)
+
 ---
 
 ## Features
