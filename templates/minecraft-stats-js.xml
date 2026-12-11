@@ -26,7 +26,7 @@ The repository includes clean-room Python ingestion scripts for copying a server
   <Category>GameServers: Tools:Utilities</Category>
   <ExtraSearchTerms>minecraft statistics stats leaderboard advancements playtime</ExtraSearchTerms>
   <Requires>A MariaDB/MySQL database. The app creates its tables on first start if the database user can create tables.</Requires>
-  <Changes>Initial release. Supports Minecraft 1.8 - 1.12 legacy stats and 1.13+ modern stats.</Changes>
+  <Changes>Adds optional server-root mount and custom stats/advancements path settings for admin sync.</Changes>
   <Date>2026-12-06</Date>
   <MinVer>6.12</MinVer>
   <License>MIT</License>
@@ -34,6 +34,7 @@ The repository includes clean-room Python ingestion scripts for copying a server
 
   <Config Name="WebUI port" Target="3000" Default="3000" Mode="tcp" Description="Port for the web interface." Type="Port" Display="always" Required="true" Mask="false"/>
   <Config Name="Player head cache" Target="/app/player_skins" Default="/mnt/user/appdata/minecraft-stats-js/player_skins" Mode="rw" Description="Cached player head images. Safe to back up or delete." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Minecraft server root" Target="/server" Default="" Mode="ro" Description="Optional but recommended. Map your Minecraft server root (the folder containing world/ and usercache.json), not the world folder itself. This lets /admin sync stats/advancements and resolve player names." Type="Path" Display="always" Required="false" Mask="false"/>
 
   <Config Name="Database host" Target="DB_HOST" Default="172.17.0.1" Description="Host name or IP of the MariaDB/MySQL server. 172.17.0.1 is the Docker bridge gateway (the Unraid host). Use the container name if the database is on a shared Docker network." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Database port" Target="DB_PORT" Default="3306" Description="MariaDB/MySQL port." Type="Variable" Display="always" Required="true" Mask="false"/>
@@ -47,6 +48,10 @@ The repository includes clean-room Python ingestion scripts for copying a server
 
   <Config Name="Site title" Target="SITE_TITLE" Default="Minecraft Server Stats" Description="Title shown in the site header and browser tab." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="Site logo URL" Target="SITE_LOGO_URL" Default="" Description="Optional URL for a custom logo image." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="World path" Target="WORLD_PATH" Default="/server/world" Description="Container path to the world folder used by admin sync. Keep /server/world when the server root is mounted at /server." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="User cache path" Target="USER_CACHE_PATH" Default="/server/usercache.json" Description="Optional path to usercache.json. Defaults to the server root above the world folder." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Stats folder path" Target="STATS_PATH" Default="" Description="Optional override when stats are not in world/stats (e.g. /server/world/players/stats)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Advancements folder path" Target="ADVANCEMENTS_PATH" Default="" Description="Optional override when advancements are not in world/advancements (e.g. /server/world/players/advancements)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Fetch player heads" Target="FETCH_HEADS_ON_DEMAND" Default="1" Description="Set to 1 to fetch missing Java and Bedrock player heads on demand. Set to 0 for an offline deployment." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
   <ExtraParams>--add-host=host.docker.internal:host-gateway</ExtraParams>

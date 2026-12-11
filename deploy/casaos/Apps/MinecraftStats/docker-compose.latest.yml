@@ -36,6 +36,9 @@ services:
       # Used by the bundled stats/advancement sync scripts.
       WORLD_PATH: /server/world
       USER_CACHE_PATH: /server/usercache.json
+      # Optional overrides for non-standard layouts (e.g. world/players/stats).
+      # STATS_PATH: /server/world/stats
+      # ADVANCEMENTS_PATH: /server/world/advancements
     volumes:
       - type: bind
         source: /DATA/AppData/$AppID/skins
@@ -159,7 +162,9 @@ x-casaos:
         To import stats and player names, point the /server mount at your
         Minecraft server root (the folder that contains both world/ and
         usercache.json). Then open /admin, set the world path to
-        /server/world, and run Sync now.
+        /server/world, and run Sync now. For non-standard layouts, set the
+        Stats/Advancements folder fields in /admin (or STATS_PATH /
+        ADVANCEMENTS_PATH env vars).
 
         If you already have the older Minecraft-Stats app installed, remove it
         first so the minecraft-stats / minecraft-stats-db container names and
