@@ -237,24 +237,58 @@ def category_tables(mysql_cfg: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-def load_usercache(path: pathlib.Path) -> Dict[str, str]:
-    """Load usercache.json and return UUID -> name."""
-    if not path.exists():
-        log(f"Usercache not found at {path}; new players will be named by UUID")
-        return {}
-    try:
-        with path.open("r", encoding="utf-8") as handle:
-            entries = json.load(handle)
-        names = {
-            entry["uuid"]: entry["name"]
-            for entry in entries
-            if isinstance(entry, dict) and "uuid" in entry and "name" in entry
-        }
-        log(f"Loaded {len(names)} player names from usercache")
+def _name_entries_from_json(data: Any, source: pathlib.Path) -> Dict[str, str]:
+    names: Dict[str, str] = {}
+    if source.name == "usernamecache.json" and isinstance(data, dict):
+        # Forge format: {"uuid": "name"}
+        for uuid, name in data.items():
+            if isinstance(uuid, str) and isinstance(name, str) and uuid and name:
+                names[uuid] = name
         return names
-    except (json.JSONDecodeError, OSError, TypeError) as exc:
-        log(f"Failed to load usercache: {exc}")
+    if isinstance(data, list):
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            uuid = entry.get("uuid")
+            name = entry.get("name")
+            if isinstance(uuid, str) and isinstance(name, str) and uuid and name:
+                names[uuid] = name
+    return names
+
+
+def load_usercache(path: pathlib.Path) -> Dict[str, str]:
+    """Load UUID -> name mappings from usercache and common server files."""
+    candidates = [path]
+    parent = path.parent
+    for name in ("usercache.json", "usernamecache.json", "whitelist.json", "ops.json"):
+        candidate = parent / name
+        if candidate not in candidates:
+            candidates.append(candidate)
+
+    names: Dict[str, str] = {}
+    found = []
+    for candidate in candidates:
+        if not candidate.exists() or not candidate.is_file():
+            continue
+        try:
+            with candidate.open("r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (json.JSONDecodeError, OSError, TypeError) as exc:
+            log(f"Failed to load {candidate.name}: {exc}")
+            continue
+        loaded = _name_entries_from_json(data, candidate)
+        if not loaded:
+            continue
+        found.append(f"{candidate.name}={len(loaded)}")
+        # Earlier files win (explicit/configured usercache first).
+        for uuid, name in loaded.items():
+            names.setdefault(uuid, name)
+
+    if not found:
+        log(f"No player-name cache found near {path}; new players will be named by UUID")
         return {}
+    log(f"Loaded {len(names)} player names ({', '.join(found)})")
+    return names
 
 
 # ---------------------------------------------------------------------------
