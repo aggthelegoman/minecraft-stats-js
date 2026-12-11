@@ -3,7 +3,7 @@ name: minecraft-stats
 services:
   minecraft-stats:
     container_name: minecraft-stats
-    image: ghcr.io/aggthelegoman/minecraft-stats-js:0.1.1
+    image: ghcr.io/aggthelegoman/minecraft-stats-js:latest
     restart: unless-stopped
     depends_on:
       minecraft-stats-db:

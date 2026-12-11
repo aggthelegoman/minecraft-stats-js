@@ -1,6 +1,6 @@
 <Container version="2">
   <Name>Minecraft Stats</Name>
-  <Repository>ghcr.io/aggthelegoman/minecraft-stats-js:0.1.1</Repository>
+  <Repository>ghcr.io/aggthelegoman/minecraft-stats-js:latest</Repository>
   <Registry>https://ghcr.io/aggthelegoman/minecraft-stats-js</Registry>
   <Network>bridge</Network>
   <MyIP/>
