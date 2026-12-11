@@ -981,13 +981,9 @@ visible because a player has touched them.
 
 ## Roadmap
 
-- **M2 (done)** — admin page behind a login (ad-hoc SQL playground + "promote
-  query to leaderboard"), and `ingest/advancement_sync.py` for the new table.
-- **M3 (in progress)** — self-contained Docker Compose stack (app + bundled
-  MariaDB), prebuilt multi-arch images and app-store publishing are done
-  (Unraid is live; CasaOS/ZimaOS is in review); still planned: a read-only REST
-  API and multi-tenant/SaaS hooks.
-
+- ** plugin or fabric mod: ** have the option for the minecraft server to connect to the app via something that runs inside of the server jar, to provide for easier installation that won't require telling docker where the server folder is (should especially be useful if app can not run on the same server as the minecraft server). A mod could also potentially expand what data is able to be shown. I do not plan to make the entire app run inside a server mod/plugin at the moment but I could be persuaded if demand is sufficient
+- ** better mobile experience: **  site looks awful on mobile screens right now, I will try to make the design more responsive. If I can find an inexpensive way to publish a client app to Apple/Android app stores I will.
+- ** better auto classification of items: ** vanilla minecraft statistics put everything in the "used" table inside the database, and there is no way to sort between blocks and tools. Right now the app checks for entries in the "used" table to see if they exist in the "broken" or "mined" tables to determine if they are blocks or tools
 ---
 
 ## License
