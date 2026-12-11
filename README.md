@@ -160,32 +160,31 @@ Compose file mounts your Minecraft server root into the app container at
 
 Set `SERVER_DIR` in `.env` to the folder that contains `world/` and
 `usercache.json` (not `world/stats`), or place/copy the server files into
-`./server` in this project:
+`./server` in this project.
 
 ```bash
-docker compose run --rm \
-  -v /srv/minecraft/server:/server:ro \
-  -e WORLD_PATH=/server/world \
-  app python3 ingest/stats_sync.py --dry-run   # checks the files are found
+# In .env (optional if you use ./server):
+# SERVER_DIR=/srv/minecraft/server
+
+docker compose run --rm app python3 ingest/stats_sync.py --dry-run   # checks the files are found
 ```
 
 Drop `--dry-run` to write the stats:
 
 ```bash
-docker compose run --rm \
-  -v /srv/minecraft/server:/server:ro \
-  -e WORLD_PATH=/server/world \
-  app python3 ingest/stats_sync.py
+docker compose run --rm app python3 ingest/stats_sync.py
 ```
 
-Replace `/srv/minecraft/server` with your server root. The container reads the
-database from the bundled `db` service automatically. Refresh the site after a
-sync; re-running is idempotent.
+The container reads the database from the bundled `db` service automatically.
+Refresh the site after a sync; re-running is idempotent.
 
-Once the folder is mounted, you can also do this from **/admin → Sync → Stats
-source**: enter `/server/world`, then choose *Dry run* or *Sync now*. The admin
-page can also run the sync on an interval (1–10080 minutes) and shows the log.
-Blank fields fall back to the environment variables.
+With the same mount, you can also use **/admin → Sync → Stats source**: enter
+the world path (usually `/server/world`) and press *Dry run* or *Sync now*.
+If your server uses a non-standard layout, set the optional **Stats folder**
+and **Advancements folder** fields too (for example
+`/server/world/players/stats` and `/server/world/players/advancements`). The
+admin page can also run the sync on an interval (1–10080 minutes) and shows the
+log. Blank fields fall back to the environment variables.
 
 If you prefer to run the sync from the host, copy the example config and edit
 `[paths] world_path` plus the `[mysql]` values from `.env`, then install the
@@ -266,6 +265,15 @@ Missing images fall back to a built-in placeholder. Heads are also fetched
 npm run fetch-heads                    # only missing heads
 npm run fetch-heads -- --force         # re-download all
 npm run fetch-heads -- --allow-default # cache Bedrock default skins too
+```
+
+In Docker, **/admin → Sync → Player Head Sync** runs the same download. The
+`player_skins` folder/volume must be writable by the app container (uid/gid
+`1000`). If the sync reports `EACCES`/permission denied, fix ownership and retry
+(for a named Docker volume):
+
+```bash
+docker compose run --rm --no-deps --user root --entrypoint sh app -c "chown -R 1000:1000 /app/player_skins"
 ```
 
 Java names are resolved through [mc-heads.net](https://mc-heads.net).
@@ -832,6 +840,8 @@ exists, otherwise (or for any value that is set) they use environment variables:
 | --- | --- |
 | `WORLD_PATH` | World folder (the one containing `stats/`) |
 | `USER_CACHE_PATH` | `usercache.json`; defaults to the folder above the world |
+| `STATS_PATH` | Optional override for the stats folder (default: `<WORLD_PATH>/stats`) |
+| `ADVANCEMENTS_PATH` | Optional override for the advancements folder (default: `<WORLD_PATH>/advancements`) |
 | `SYNC_TEMP_DIR` | Scratch directory for SFTP downloads |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Database connection |
 | `MC_STATS_FORMAT`, `MC_VERSION`, `MC_STATS_LEGACY_MAP` | Parser settings |
@@ -905,8 +915,13 @@ local world folder or pulls it over SFTP, uses `usercache.json` for names, and
 creates its table if missing. Classification uses the same
 `config/advancement-classification.json` the web app uses, so the two always
 agree. The script is bundled in the Docker image and accepts the same
-`WORLD_PATH`, `USER_CACHE_PATH`, `DB_*` and SFTP environment variables as the
-stats sync.
+`WORLD_PATH`, `USER_CACHE_PATH`, `STATS_PATH`/`ADVANCEMENTS_PATH` (when needed),
+`DB_*` and SFTP environment variables as the stats sync.
+
+If your server stores advancements in a non-default location (for example
+`/server/world/players/advancements`), set `ADVANCEMENTS_PATH` (or the admin
+**Advancements folder** field) and make sure the admin **Also sync advancements**
+box is enabled when running from the UI.
 
 ```bash
 # In Docker Compose (server root mounted read-only)

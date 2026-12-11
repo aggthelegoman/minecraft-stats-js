@@ -153,6 +153,8 @@ Values in `.env` are read by Docker Compose for both containers. `DB_PASSWORD`,
 | `SITE_LOGO_URL` | *(blank)* | No | Optional logo URL. Leave blank for the default. |
 | `WORLD_PATH` | `/server/world` | No | Container path to the world folder (the one containing `stats/`). Must match the mount below. |
 | `USER_CACHE_PATH` | `/server/usercache.json` | No | Path to `usercache.json`, which maps UUIDs to player names. Defaults to the folder above the world. |
+| `STATS_PATH` | `/server/world/stats` | No | Optional override when stats JSON files are not in `<world>/stats` (e.g. `/server/world/players/stats`). |
+| `ADVANCEMENTS_PATH` | `/server/world/advancements` | No | Optional override when advancement JSON files are not in `<world>/advancements`. |
 | `SYNC_INTERVAL_MINUTES` | `0` | No | Automatic sync interval in minutes (`0` = off, max `10080`). The admin UI overrides this. |
 | `SYNC_ADVANCEMENTS` | `0` | No | Set to `1` to also import `world/advancements/` after the stats sync. |
 | `SYNC_TIMEOUT_MS` | `1800000` | No | Stop a sync after this many milliseconds (default 30 minutes). |
@@ -168,11 +170,15 @@ world path, sync interval, advancements and format; values saved there take
 precedence over the environment defaults above. Advanced ingestion and SFTP
 settings are documented in the GitHub README.
 
-## Player names
+## Player names and custom layouts
 
 Minecraft stores stats as `world/stats/<uuid>.json`. The UUID-to-username map
-lives in `usercache.json` in the **server root**, next to `world/`, not inside
-the world folder.
+usually lives in `usercache.json` in the **server root**, next to `world/`, not
+inside the world folder.
+
+If your server uses a non-standard layout (for example
+`world/players/stats` and `world/players/advancements`), set `STATS_PATH` and
+`ADVANCEMENTS_PATH` in `.env` or in **/admin → Sync → Stats source**.
 
 Mount the whole server root so both files are visible:
 
@@ -182,8 +188,9 @@ Mount the whole server root so both files are visible:
 ```
 
 Then keep `WORLD_PATH=/server/world`. The sync will load
-`/server/usercache.json` automatically. If you only mount the world folder,
-also mount the cache file:
+`/server/usercache.json` automatically. The sync also checks
+`usernamecache.json`, `whitelist.json`, and `ops.json` when present. If you only
+mount the world folder, also mount the cache file:
 
 ```yaml
     volumes:
@@ -192,8 +199,23 @@ also mount the cache file:
 ```
 
 `usercache.json` is a cache: entries expire when a player has not joined for a
-while. Players missing from it fall back to a hyphen-less UUID until they
-reappear in a later sync.
+while. During sync, the importer also checks `usernamecache.json`,
+`whitelist.json`, and `ops.json` (when present), and can fall back to Mojang's
+profile lookup for unresolved Java UUIDs. Players that still cannot be resolved
+are shown as a hyphen-less UUID until a later sync.
+
+## Troubleshooting
+
+- **Missing usernames (UUIDs shown):** make sure the server root is mounted so
+  `usercache.json` is visible. Sync also checks `usernamecache.json`,
+  `whitelist.json`, and `ops.json` and can fall back to Mojang for unresolved
+  Java UUIDs.
+- **Player heads not syncing (`EACCES`/permission denied):** the `player_skins`
+  volume/folder must be writable by the app container (uid/gid `1000`). Fix the
+  mount ownership and retry.
+- **No advancements shown:** confirm the advancements path is correct (custom
+  layouts can use `world/players/advancements`), enable **Also sync
+  advancements** in `/admin`, and run a sync.
 
 ## Tags
 

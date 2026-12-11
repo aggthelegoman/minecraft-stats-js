@@ -50,13 +50,22 @@ docker exec -it Minecraft-Stats \
 ```
 
 Drop `--dry-run` to write the stats. `usercache.json` is read from `/server`,
-the parent of the world folder. Advancements use the same command with
+the parent of the world folder. The sync also checks `usernamecache.json`,
+`whitelist.json`, and `ops.json` when present, and can fall back to Mojang for
+unresolved Java UUIDs. Advancements use the same command with
 `ingest/advancement_sync.py`. A fresh database shows an empty site, not an error.
 
 With the same path mapping, you can also open **/admin → Sync → Stats source**,
-enter `/server/world`, and press *Dry run* or *Sync now*. The page can save the
-path, run on an interval, and show the parser log, so the console commands above
-are only needed for one-off runs or debugging.
+enter `/server/world`, and press *Dry run* or *Sync now*. If your server uses a
+non-standard layout, set **Stats folder** / **Advancements folder** too (for
+example `/server/world/players/stats` and
+`/server/world/players/advancements`). The page can save the path, run on an
+interval, and show the parser log, so the console commands above are only needed
+for one-off runs or debugging.
+
+If player heads do not download from the admin page, check that the app's
+`player_skins` folder is writable by the container (uid/gid `1000`). A
+permission error (`EACCES`) means the mapped folder ownership needs to be fixed.
 
 ## Updating
 

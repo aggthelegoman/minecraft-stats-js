@@ -13,6 +13,10 @@ world_path = /path/to/server/world
 # Optional path to usercache.json. Defaults to the folder above the world.
 # Env: USER_CACHE_PATH
 usercache_path =
+# Optional overrides when stats/advancements are in non-standard locations.
+# Env: STATS_PATH / ADVANCEMENTS_PATH
+# stats_path = /path/to/server/world/players/stats
+# advancements_path = /path/to/server/world/players/advancements
 # Optional scratch directory for SFTP downloads. Env: SYNC_TEMP_DIR
 temp_dir =
 
