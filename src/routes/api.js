@@ -1066,6 +1066,7 @@ apiRouter.get('/advancements', async (req, res, next) => {
     let total = 0;
     let rows = [];
     let availableNamespaces = [];
+    let warning = null;
     try {
       // An empty selection must match nothing; `IN ()` is invalid SQL.
       const kindWhere = kinds.length
@@ -1140,6 +1141,7 @@ apiRouter.get('/advancements', async (req, res, next) => {
       [availableNamespaces] = namespaceResult;
     } catch (err) {
       if (!isMissingTable(err)) throw err;
+      warning = 'Advancement data table was not found. Run an advancements sync from /admin first.';
     }
 
     res.json({
@@ -1154,6 +1156,7 @@ apiRouter.get('/advancements', async (req, res, next) => {
       pageSize,
       total,
       totalPages: pageCount(total, pageSize),
+      warning,
     });
   } catch (err) {
     next(err);

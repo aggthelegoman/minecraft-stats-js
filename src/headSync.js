@@ -50,6 +50,11 @@ export async function syncHeads(opts = {}) {
 async function run({ force = false, allowDefault = false, size = 64, onProgress } = {}) {
   const dir = config.paths.playerSkins;
   await fsp.mkdir(dir, { recursive: true });
+  try {
+    await fsp.access(dir, fsp.constants.W_OK);
+  } catch {
+    throw new Error(`Player skins directory is not writable: ${dir}`);
+  }
 
   const [players] = await pool.query('SELECT name, uuid FROM players ORDER BY name');
   const prefix = await getFloodgatePrefix();

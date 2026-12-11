@@ -35,7 +35,9 @@ import pathlib
 import re
 import shutil
 import tempfile
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
 
 if TYPE_CHECKING:  # pragma: no cover - imported for type checkers only
     from mysql.connector.connection import MySQLConnection
@@ -230,6 +232,38 @@ def load_usercache(path: pathlib.Path) -> Dict[str, str]:
         return {}
     log(f"Loaded {len(names)} player names ({', '.join(found)})")
     return names
+
+
+def resolve_names_via_mojang(uuids: List[str], known: Dict[str, str]) -> Dict[str, str]:
+    """Best-effort online lookup for Java UUIDs missing from local caches."""
+    missing = []
+    for uuid in uuids:
+        clean = uuid.replace("-", "").lower()
+        if len(clean) != 32:
+            continue
+        if uuid in known or clean in known:
+            continue
+        missing.append((uuid, clean))
+    if not missing:
+        return {}
+
+    resolved: Dict[str, str] = {}
+    for uuid, clean in missing:
+        url = f"https://sessionserver.mojang.com/session/minecraft/profile/{clean}"
+        try:
+            req = Request(url, headers={"User-Agent": "minecraft-stats-js/1.0"})
+            with urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            name = data.get("name")
+            if isinstance(name, str) and name:
+                resolved[uuid] = name
+        except (HTTPError, URLError, TimeoutError, ValueError, OSError):
+            continue
+    if resolved:
+        log(f"Resolved {len(resolved)} player names via Mojang API")
+    else:
+        log("No missing player names could be resolved via Mojang API")
+    return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +608,15 @@ def sync(config_path: pathlib.Path, dry_run: bool = False) -> None:
             cleanup_fn()
         return
 
+    files = sorted(advancements_dir.glob("*.json"))
+    if not files:
+        log(f"No advancement files found in {advancements_dir}; nothing to sync")
+        if cleanup_fn:
+            cleanup_fn()
+        return
+
     uuid_to_name = load_usercache(usercache_path)
+    uuid_to_name.update(resolve_names_via_mojang([f.stem for f in files], uuid_to_name))
 
     log("Connecting to MySQL")
     try:

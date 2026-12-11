@@ -79,6 +79,33 @@ export async function download(url, { timeout = DEFAULT_TIMEOUT_MS } = {}) {
   }
 }
 
+function normalizeUuid(uuid) {
+  if (typeof uuid !== 'string') return null;
+  const clean = uuid.replace(/-/g, '').toLowerCase();
+  return /^[0-9a-f]{32}$/.test(clean) ? clean : null;
+}
+
+/**
+ * Resolve a Java account name from a UUID via Mojang's public profile API.
+ * Works for online-mode Java UUIDs only; returns null otherwise.
+ */
+export async function lookupJavaNameByUuid(uuid, { timeout = DEFAULT_TIMEOUT_MS } = {}) {
+  const clean = normalizeUuid(uuid);
+  if (!clean) return null;
+  try {
+    const res = await fetchWithTimeout(
+      `https://sessionserver.mojang.com/session/minecraft/profile/${clean}`,
+      timeout
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const name = data?.name;
+    return typeof name === 'string' && HEAD_NAME_RE.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetch a Java player's head from mc-heads.net.
  * Returns a PNG Buffer, or null when the name is invalid or the request fails.
@@ -91,10 +118,34 @@ export async function fetchJavaHead(name, { size = 64, timeout = DEFAULT_TIMEOUT
       `https://mc-heads.net/head/${encodeURIComponent(name)}/${requestedSize}`,
       timeout
     );
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length || buf.length > MAX_HEAD_BYTES) return null;
-    return buf;
+    if (res.ok) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length && buf.length <= MAX_HEAD_BYTES) return buf;
+    }
+    // Fallback: resolve UUID -> Mojang profile texture, then crop the head.
+    const clean = normalizeUuid(name);
+    if (clean) {
+      const profileRes = await fetchWithTimeout(
+        `https://sessionserver.mojang.com/session/minecraft/profile/${clean}`,
+        timeout
+      );
+      if (profileRes.ok) {
+        const profile = await profileRes.json();
+        const value = profile?.properties?.find((p) => p?.name === 'textures')?.value;
+        if (value) {
+          const decoded = JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+          const skinUrl = decoded?.textures?.SKIN?.url;
+          if (skinUrl) {
+            const skin = await download(skinUrl, { timeout });
+            if (skin) {
+              const head = cropHeadFromSkin(skin);
+              if (head) return head;
+            }
+          }
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }

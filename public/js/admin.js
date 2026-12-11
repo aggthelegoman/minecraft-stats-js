@@ -690,7 +690,7 @@ function renderSyncView(container) {
         body: { force, allowDefault: allowDefault.checked },
       });
       resultEl.textContent =
-        `Done. ${res.downloaded} downloaded, ${res.skipped} skipped, ` +
+        `Done. ${res.total ?? 0} players checked: ${res.downloaded} downloaded, ${res.skipped} skipped, ` +
         `${res.noSkin} without a skin, ${res.failed} failed.`;
       if (res.errors?.length) {
         resultEl.textContent += ` First error: ${res.errors[0].name} — ${res.errors[0].error}`;

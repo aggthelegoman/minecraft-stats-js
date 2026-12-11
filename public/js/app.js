@@ -982,7 +982,11 @@ async function renderAdvancements(app, query) {
       h('h1', {}, 'Advancements'),
       h('p', {}, 'Every advancement earned by at least one player, with how many players have it. Click a row to see who earned it.'),
       h('p', { class: 'hint' },
-        'Only advancements at least one player has earned appear here: Minecraft records per-player progress, not the game’s full advancement list, so unearned advancements cannot be listed.')
+        'Only advancements at least one player has earned appear here: Minecraft records per-player progress, not the game’s full advancement list, so unearned advancements cannot be listed.'),
+      data.warning ? h('p', { class: 'error' }, `⚠️ ${data.warning}`) : null,
+      !data.warning && data.total === 0 && kinds.length > 0 && !q && activeNamespaces.size === 0
+        ? h('p', { class: 'hint' }, 'No advancement rows found. Check Admin → Sync: set the world/advancements folder (for your layout it may be /server/world/players/advancements), enable “Also sync advancements”, then run Sync now.')
+        : null
     ),
     filters,
     body
