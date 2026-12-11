@@ -354,12 +354,12 @@ td.rank { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 1
 
 @media (max-width: 900px) {
   .site-header { gap: 10px; padding: 10px 14px; align-items: center; }
-  .brand { order: 1; min-width: 0; }
-  .theme-toggle, .header-actions { order: 2; margin-left: auto; }
-  .nav { order: 3; width: 100%; max-width: 100%; min-width: 0; margin-left: 0; flex: 1 0 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
-  .nav a { white-space: nowrap; flex: 0 0 auto; }
-  .search { order: 4; width: 100%; margin-left: 0; flex: 1 0 100%; }
+  .brand { order: 1; min-width: 0; flex: 0 0 auto; }
+  .search { order: 2; flex: 1 1 120px; min-width: 0; margin-left: 0; width: auto; }
   .search input { width: 100%; min-width: 0; }
+  .theme-toggle, .header-actions { order: 3; margin-left: 0; flex: 0 0 auto; }
+  .nav { order: 4; width: 100%; max-width: 100%; min-width: 0; margin-left: 0; flex: 1 0 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
+  .nav a { white-space: nowrap; flex: 0 0 auto; }
 }
 
 @media (max-width: 720px) {
